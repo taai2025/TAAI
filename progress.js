@@ -441,7 +441,7 @@
   // Must match CLIENT_VERSION in netlify/functions/lib/supabase.js exactly
   // — bump both together whenever a client/server contract change ships
   // (see checkClientVersion below for why this exists).
-  var CLIENT_VERSION = '2026-12-05-5';
+  var CLIENT_VERSION = '2026-12-12-1';
   var VERSION_CHECK_MS = 120000;
 
   // A tab left open across a deploy that changes the request shape a
@@ -5583,7 +5583,9 @@
     // pomo.mode was a moment ago).
     var finishedMode = pomo.mode;
     var oldPhaseEndAt = pomo.phaseEndAt;
-    if (VICE_NIGHT && finishedMode === 'work' && oldPhaseEndAt && !document.hidden && Date.now() - oldPhaseEndAt < 60000) viceMissionPassed(Math.round(pomo.totalSeconds / 60));
+    // The "Mission passed! Respect +" toast on finishing a focus session was
+    // removed on request (2026-12-12); viceMissionPassed() stays for ?mission.
+    // if (VICE_NIGHT && finishedMode === 'work' && oldPhaseEndAt && !document.hidden && Date.now() - oldPhaseEndAt < 60000) viceMissionPassed(Math.round(pomo.totalSeconds / 60));
     pomoResetSessionsIfNewDay();
     if (pomo.mode === 'work') pomo.completedSessions++;
     pomo.mode = pomo.mode === 'work' ? 'break' : 'work';
