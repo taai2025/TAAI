@@ -784,6 +784,20 @@
   .pir-out-body { height: 420px; }
   .pir-warnings { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
   .pir-warn { font-size: 13px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); word-break: break-word; }
+  /* Re-upload families (2026-12-12) */
+  .pir-fam { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .pir-fam.is-focus { border-color: rgba(251,191,36,0.8); box-shadow: 0 0 0 2px rgba(251,191,36,0.25); }
+  .pir-fam-head { font-weight: 600; margin-bottom: 8px; line-height: 1.5; }
+  .pir-fam-list { margin: 0; padding: 0; list-style: none; }
+  .pir-fam-list li { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 6px 0; border-top: 1px dashed var(--line); }
+  .pir-fam-list li:first-child { border-top: 0; }
+  .pir-fam-list a { word-break: break-all; }
+  .pir-fam-meta { text-align: right; }
+  .pir-fam-why { margin-top: 8px; font-size: 13px; }
+  .pir-fam-why ul { margin: 6px 0 0; padding-left: 18px; }
+  .pir-fam-chip { margin-left: 4px; }
+  button.linklike { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
+  @media (max-width: 600px) { .pir-fam-meta { text-align: left; } }
   .pir-warn-dup, .pir-warn-invite, .pir-warn-mismatch { border-color: rgba(251,191,36,0.5); background: rgba(251,191,36,0.08); }
   .pir-found { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
   .pir-found a { word-break: break-all; }

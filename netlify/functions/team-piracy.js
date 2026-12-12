@@ -1,5 +1,7 @@
 // /team > Piracy (2026-11-12). Admin only.
-// GET    /api/team-piracy                    -> { rows, signature, terms, candidates, candidatesReady }
+// GET    /api/team-piracy                    -> { rows, signature, terms, candidates, candidatesReady, families, famOf }
+//          families: channels that look like the same pirate (lib/piracy-reupload.js),
+//          famOf: { <link>: index into families } for every log row and find.
 // PATCH  /api/team-piracy {id, candidate:true, status} -> review a scanner find
 // POST   /api/team-piracy {action:'add', notice_label, reported_on, items:[...]}
 //          items: { link, kind, scope, channel_name, subscribers, role }
@@ -12,6 +14,7 @@ import { getSupabase, json, requireAdmin } from './lib/supabase.js';
 import { requireSection } from './lib/team-access.js';
 import { PIRACY_TABLE, checkPiracyLinks, addPiracyItems, piracyIngestKey } from './lib/piracy.js';
 import { piracyAudit, actorOf } from './lib/piracy-audit.js';
+import { buildFamilies, identityOf } from './lib/piracy-reupload.js';
 
 const STATUSES = ['reported', 'up', 'removed', 'moved', 'unchecked'];
 
@@ -61,7 +64,19 @@ export async function handler(event, context) {
     } catch (e) { /* table not added yet */ }
     const ingest = { key: piracyIngestKey(process.env.SUPABASE_SERVICE_KEY), ready: ingestReady, recent: ingested };
     if (error) return json(200, { rows: [], signature, terms, candidates, candidatesReady, runs, ingest, error: error.message });
-    return json(200, { rows: data || [], signature, terms, candidates, candidatesReady, runs, ingest });
+    // Re-upload families: pure computation on what was just read (about 10 ms
+    // for 240 log rows), so it can't break the tab: on any error, none.
+    let families = [], famOf = {};
+    try {
+      families = buildFamilies(data || [], candidates);
+      const idx = new Map();
+      families.forEach((f, i) => f.channels.forEach(c => idx.set(c.id, i)));
+      for (const x of [...(data || []), ...candidates]) {
+        const i = idx.get(identityOf(x.link));
+        if (i !== undefined) famOf[x.link] = i;
+      }
+    } catch (e) { families = []; famOf = {}; }
+    return json(200, { rows: data || [], signature, terms, candidates, candidatesReady, runs, ingest, families, famOf });
   }
 
   let body;

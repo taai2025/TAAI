@@ -7249,6 +7249,8 @@
       p.candidatesReady = !!data.candidatesReady;
       p.runs = data.runs || [];
       p.ingest = data.ingest || null;
+      p.families = data.families || [];
+      p.famOf = data.famOf || {};
       p.error = data.error || null;
       p.loaded = true; p.loading = false;
       render();
@@ -7330,6 +7332,57 @@
     '</details>';
   }
 
+  // Re-upload families (2026-12-12): channels that look like the same pirate,
+  // worked out by lib/piracy-reupload.js on every load of this tab.
+  function pirFamChip(link) {
+    var p = state.piracy, i = (p.famOf || {})[link];
+    var f = i === undefined ? null : (p.families || [])[i];
+    if (!f) return '';
+    var n = f.channels.length - 1;
+    return '<button type="button" class="ev-chip pir-fam-chip js-pir-fam" data-fam="' + i + '" title="Looks like the same pirate as ' + n + ' other link' + (n === 1 ? '' : 's') + ' in the log">🔁 Same pirate as ' + n + ' other' + (n === 1 ? '' : 's') + '</button>';
+  }
+  function pirFamWhy(f, id) {
+    var seen = {}, out = [];
+    f.why.forEach(function (w) {
+      if (id && w.a !== id && w.b !== id) return;
+      w.why.forEach(function (x) { if (!seen[x]) { seen[x] = 1; out.push(x); } });
+    });
+    return out;
+  }
+  function pirFamWho(id) {
+    return id.indexOf('u:') === 0 ? '@' + id.slice(2) : id.indexOf('c:') === 0 ? 'private channel ' + id.slice(2) : 'invite link';
+  }
+  function renderPirFamilies() {
+    var p = state.piracy, fams = p.families || [];
+    if (!fams.length) return '<div class="field-hint">No links in the log look like the same pirate yet.</div>';
+    var kindLabel = { account: 'Account', channel: 'Channel' };
+    return '<div class="field-hint" style="margin:0 0 12px;line-height:1.6;">Links that look like the same pirate: same name, same or near-identical username, or an account in the log that runs both. Worked out automatically, so open the links and check before you say so in a notice. "Came back" means one of them was opened on or after another was removed.</div>' +
+      fams.map(function (f, i) {
+        var cb = f.came_back;
+        var head = cb
+          ? '<span class="pir-st pir-st-up">Came back</span> ' + escapeHtml(pirFamWho(cb.channel)) + ' showed up after ' + escapeHtml(cb.after.map(pirFamWho).join(', ')) + (cb.after.length > 1 ? ' were' : ' was') + ' removed on ' + escapeHtml(pirFmtDate(cb.removed_on))
+          : f.channels.length + ' links' + (f.still_up.length ? ', ' + f.still_up.length + ' still up' : ', none still up');
+        return '<div class="pir-fam' + (p.famFocus === i ? ' is-focus' : '') + '" id="pir-fam-' + i + '">' +
+          '<div class="pir-fam-head">' + head + '</div>' +
+          '<ol class="pir-fam-list">' + f.channels.map(function (c) {
+            var st = c.statuses.filter(function (x) { return x.indexOf('find:') !== 0; });
+            var stHtml = st.map(function (x) { var t = PIR_STATUS[x] || [x, '']; return '<span class="pir-st ' + t[1] + '">' + escapeHtml(t[0]) + '</span>'; }).join(' ');
+            if (c.sources.indexOf('scanner') !== -1) stHtml += ' <span class="field-hint">found by the scanner</span>';
+            return '<li>' +
+              '<div><a href="' + escapeHtml(c.link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(c.link.replace('https://', '')) + '</a>' +
+                (c.runs ? '<div class="field-hint">' + escapeHtml(c.role ? c.role.charAt(0).toUpperCase() + c.role.slice(1) : 'Account') + ' of ' + escapeHtml(c.runs) + '</div>'
+                  : c.names.length ? '<div class="pir-name">' + escapeHtml(c.names[0]) + '</div>' : '') + '</div>' +
+              '<div class="pir-fam-meta">' + stHtml +
+                '<div class="field-hint">' + (c.first ? 'first reported ' + escapeHtml(pirFmtDate(c.first)) : '') + (c.removed ? ', removed ' + escapeHtml(pirFmtDate(c.removed)) : '') + '</div></div>' +
+            '</li>';
+          }).join('') + '</ol>' +
+          '<details class="pir-fam-why"><summary>Why we think it\'s the same pirate</summary><ul>' +
+            f.why.map(function (w) { return '<li>' + escapeHtml(pirFamWho(w.a)) + ' and ' + escapeHtml(pirFamWho(w.b)) + ': ' + escapeHtml(w.why.join('; ')) + '</li>'; }).join('') +
+          '</ul></details>' +
+        '</div>';
+      }).join('');
+  }
+
   function renderPiracyLog() {
     var p = state.piracy;
     var rows = p.rows.slice();
@@ -7337,7 +7390,10 @@
     rows.forEach(function (r) { counts[r.status] = (counts[r.status] || 0) + 1; });
     var order = { up: 0, moved: 1, reported: 2, unchecked: 3, removed: 4 };
     var q = (p.q || '').toLowerCase();
+    var fams = p.families || [], famOf = p.famOf || {};
+    var cameBack = fams.filter(function (f) { return f.came_back; }).length;
     rows = rows.filter(function (r) {
+      if (p.filter === 'families') return false;
       if (p.filter !== 'all' && r.status !== p.filter) return false;
       if (q && [r.link, r.channel_name, r.role, r.notice_label, r.notes].join(' ').toLowerCase().indexOf(q) === -1) return false;
       return true;
@@ -7361,7 +7417,8 @@
             '<a href="' + escapeHtml(r.link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(r.link.replace('https://', '')) + '</a>' +
             (r.role ? '<div class="field-hint">' + escapeHtml(r.role) + '</div>' : '') +
             (r.subscribers ? '<div class="field-hint">' + Number(r.subscribers).toLocaleString('en-IN') + ' subscribers</div>' : '') +
-            (function () { var n = evForLink(r.link).length; return n ? '<button type="button" class="ev-chip js-pir-ev" data-link="' + escapeHtml(r.link) + '">📎 ' + n + ' screenshot' + (n === 1 ? '' : 's') + '</button>' : ''; })() + '</td>' +
+            (function () { var n = evForLink(r.link).length; return n ? '<button type="button" class="ev-chip js-pir-ev" data-link="' + escapeHtml(r.link) + '">📎 ' + n + ' screenshot' + (n === 1 ? '' : 's') + '</button>' : ''; })() +
+            pirFamChip(r.link) + '</td>' +
           '<td>' + escapeHtml(kindLabel[r.kind] || r.kind) + (r.scope === 'whole' ? '<div class="field-hint">whole channel</div>' : r.scope === 'suspected' ? '<div class="field-hint">suspected</div>' : '') + '</td>' +
           '<td>' + escapeHtml(pirFmtDate(r.last_reported_on)) + (r.times_reported > 1 ? ' <span class="pir-times">×' + r.times_reported + '</span>' : '') +
             (r.notice_label ? '<div class="field-hint">' + escapeHtml(r.notice_label) + '</div>' : '') + '</td>' +
@@ -7377,16 +7434,18 @@
       '</tbody></table></div>' +
       (total > rows.length ? '<div class="list-more"><button type="button" class="btn" id="pir-more">Show 50 more</button><span class="field-hint">Showing ' + rows.length + ' of ' + total + '</span></div>' : '')
     ) : '<div class="field-hint">' + (p.rows.length ? 'Nothing matches.' : 'No links logged yet. Draft a notice and press "Add to log", or set up the Gmail auto-log above.') + '</div>';
+    if (p.filter === 'families') table = renderPirFamilies();
     return (
       '<div class="chal-stats">' +
         '<div class="chal-stat"><b>' + p.rows.length + '</b><span>links reported</span></div>' +
         '<div class="chal-stat"><b>' + counts.removed + '</b><span>removed</span></div>' +
         '<div class="chal-stat"><b>' + counts.up + '</b><span>still up</span></div>' +
         '<div class="chal-stat"><b>' + counts.unchecked + '</b><span>private (can\'t check)</span></div>' +
+        (cameBack ? '<div class="chal-stat"><b>' + cameBack + '</b><span>came back after removal</span></div>' : '') +
       '</div>' +
       '<div class="chal-toolbar" style="margin-top:14px;">' +
         '<select id="pir-filter">' +
-          [['all', 'All'], ['up', 'Still up'], ['removed', 'Removed'], ['moved', 'Username reused'], ['unchecked', 'Private'], ['reported', 'Not checked yet']].map(function (o) {
+          [['all', 'All'], ['up', 'Still up'], ['removed', 'Removed'], ['moved', 'Username reused'], ['unchecked', 'Private'], ['reported', 'Not checked yet'], ['families', 'Same pirate, new channel (' + fams.length + ')']].map(function (o) {
             return '<option value="' + o[0] + '"' + (p.filter === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
           }).join('') +
         '</select>' +
@@ -8256,11 +8315,19 @@
     document.querySelectorAll('.js-pir-ev').forEach(function (b) {
       b.addEventListener('click', function () { p.sub = 'evidence'; p.ev.q = b.getAttribute('data-link'); p.msg = null; render(); window.scrollTo(0, 0); });
     });
+    document.querySelectorAll('.js-pir-fam').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var i = Number(b.getAttribute('data-fam'));
+        p.sub = 'log'; p.filter = 'families'; p.famFocus = i; p.msg = null; render();
+        var el = document.getElementById('pir-fam-' + i);
+        if (el) el.scrollIntoView({ block: 'center' });
+      });
+    });
     if (p.sub === 'evidence') bindPiracyEvidence();
     if (p.sub === 'records') bindPiracyRecords();
     if (p.sub === 'activity') bindPiracyActivity();
     var filter = document.getElementById('pir-filter');
-    if (filter) filter.addEventListener('change', function () { p.filter = filter.value; p.logLimit = 50; render(); });
+    if (filter) filter.addEventListener('change', function () { p.filter = filter.value; p.famFocus = null; p.logLimit = 50; render(); });
     var search = document.getElementById('pir-search');
     if (search) search.addEventListener('change', function () { p.q = search.value.trim(); p.logLimit = 50; render(); });
     if (search) search.addEventListener('keydown', function (e) { if (e.key === 'Enter') { p.q = search.value.trim(); p.logLimit = 50; render(); } });
@@ -8363,6 +8430,16 @@
           '<div class="pir-score" title="How strongly it matches TAAI (4 or more is shown)">' + c.score + '<span>score</span></div>' +
         '</div>' +
         (logged ? '<div class="pir-warn pir-warn-dup">🔁 Already in the log: reported ' + escapeHtml(pirFmtDate(logged.last_reported_on)) + ', ' + escapeHtml((PIR_STATUS[logged.status] || [logged.status])[0]) + '.</div>' : '') +
+        (function () {
+          var i = (p.famOf || {})[c.link], f = i === undefined ? null : (p.families || [])[i];
+          if (!f || logged) return '';
+          var me = f.channels.filter(function (x) { return x.find_id === c.id; })[0];
+          var others = f.channels.filter(function (x) { return x !== me; });
+          var gone = others.filter(function (x) { return x.removed; });
+          return '<div class="pir-warn pir-warn-dup">🔁 Looks like a pirate already in the log' +
+            (gone.length ? ', back after ' + escapeHtml(gone.map(function (x) { return pirFamWho(x.id); }).join(', ')) + (gone.length > 1 ? ' were' : ' was') + ' removed (' + escapeHtml(pirFmtDate(gone[gone.length - 1].removed)) + ')' : ': ' + escapeHtml(others.map(function (x) { return pirFamWho(x.id); }).join(', '))) +
+            '. Why: ' + escapeHtml(pirFamWhy(f, me && me.id).join('; ')) + '. <button type="button" class="linklike js-pir-fam" data-fam="' + i + '">See them</button></div>';
+        })() +
         '<ul class="pir-reasons">' + reasons.map(function (r) { return '<li>' + escapeHtml(r) + '</li>'; }).join('') + '</ul>' +
         (samples.length ? '<div class="field-hint">Posts: ' + samples.map(function (l) { return '<a href="' + escapeHtml(l) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(l.replace(/^https:\/\/t\.me\//, '')) + '</a>'; }).join(' · ') + '</div>' : '') +
         (files.length ? '<div class="field-hint">Files: ' + files.map(escapeHtml).join(' · ') + '</div>' : '') +
