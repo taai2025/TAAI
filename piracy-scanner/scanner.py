@@ -15,8 +15,12 @@ How it finds things
   3. Following the trail: t.me links, @mentions, forwarded-from channels and
      invite links in matching posts are added to the queue (2 hops at most).
   4. Network (2026-12-12): every channel it reads and every link between
-     channels (forwarded from, t.me link or @mention, invite) is saved to
-     piracy_nodes / piracy_edges. A channel linked with 2+ known pirates (the
+     channels (forwarded from, t.me link or @mention, invite, bot link) is
+     saved to piracy_nodes / piracy_edges. People are saved too, by their
+     permanent Telegram id (user:<id>, kept when they rename): who uploads
+     TAAI files in a group, who posts files in a known pirate group, whose
+     posts get forwarded, and @handles mentioned in pirate posts (bots by
+     their name: every bot username ends in "bot"). A channel linked with 2+ known pirates (the
      takedown log, confirmed finds, earlier high scorers) scores even if it
      never says TAAI, and each run first visits the unread channels known
      pirates point at most.
@@ -360,8 +364,11 @@ async def scan():
 
     # Network: what earlier runs saw, plus who we already know is a pirate.
     now_iso = datetime.now(timezone.utc).isoformat()
-    old_nodes = {n["key"]: n for n in db.all_rows("piracy_nodes", "key,tg_id,username,restricted,score,read_at,last_seen_at")}
-    alias = {"tg:" + n["tg_id"]: k for k, n in old_nodes.items() if n.get("tg_id") and k != "tg:" + n["tg_id"]}
+    old_nodes = {n["key"]: n for n in db.all_rows("piracy_nodes", "key,tg_id,username,kind,restricted,score,read_at,last_seen_at")}
+    alias = {"tg:" + n["tg_id"]: k for k, n in old_nodes.items()
+             if n.get("tg_id") and not k.startswith("user:") and k != "tg:" + n["tg_id"]}
+    # A person's @handle points at their permanent id once we know it.
+    alias.update({"u:" + n["username"].lower(): k for k, n in old_nodes.items() if k.startswith("user:") and n.get("username")})
     canon = lambda k: alias.get(k, k)
     old_edges = db.all_rows("piracy_edges", "src,dst,kind")
     pirates = set()
@@ -383,12 +390,15 @@ async def scan():
     pirates -= own | cleared
     neighbours = {}       # key -> set of keys it is linked with (either way)
     fwd_pairs = set()     # (a, b) where one forwarded posts of the other
+    posted_in = {}        # person key -> channels they uploaded or posted files in
 
     def link_up(a, b, kind):
         neighbours.setdefault(a, set()).add(b)
         neighbours.setdefault(b, set()).add(a)
         if kind == "forward":
             fwd_pairs.add((a, b)); fwd_pairs.add((b, a))
+        if kind in ("uploaded", "posted"):
+            posted_in.setdefault(a, set()).add(b)
 
     for e in old_edges:
         link_up(canon(e["src"]), canon(e["dst"]), e["kind"])
@@ -402,6 +412,19 @@ async def scan():
         row = nodes.setdefault(key, {"key": key})
         row.update({k: v for k, v in cols.items() if v is not None})
         row["last_seen_at"] = now_iso
+
+    def note_person(uid, ent=None):
+        """A person or bot, by permanent Telegram id."""
+        key = "user:" + str(uid)
+        uname = getattr(ent, "username", None) if ent is not None else None
+        if not uname and ent is not None and getattr(ent, "usernames", None):
+            uname = next((u.username for u in ent.usernames if u.active), None)
+        name = " ".join(x for x in [getattr(ent, "first_name", None), getattr(ent, "last_name", None)] if x) if ent is not None else ""
+        kind = None if ent is None else ("bot" if getattr(ent, "bot", False) else "user")
+        note_node(key, tg_id=str(uid), username=uname, title=name or None, kind=kind)
+        if uname:
+            alias["u:" + uname.lower()] = key
+        return key
 
     def note_edge(src, dst, kind, sample):
         src, dst = canon(src), canon(dst)
@@ -434,12 +457,17 @@ async def scan():
         if name.startswith("+") or name.lower().startswith("joinchat/"):
             invites.setdefault(name.split("/")[-1].lstrip("+"), via)
             return
+        if name.lower().endswith("bot"):
+            return  # a bot: known by its name, no lookup needed
         if resolves >= MAX_RESOLVES:
             return
         resolves += 1
         try:
             ent = await call(client.get_entity, name)
-            enqueue(ent, depth, via)
+            if isinstance(ent, types.User):
+                note_person(ent.id, ent)
+            else:
+                enqueue(ent, depth, via)
         except (ValueError, errors.UsernameInvalidError, errors.UsernameNotOccupiedError):
             pass
         except Stop:
@@ -583,9 +611,30 @@ async def scan():
             for m in uniq.values():
                 sample = f"{link}/{m.id}"
                 for name in links_in(m):
-                    note_edge(me, key_of_name(name), "invite" if name.startswith("+") or name.lower().startswith("joinchat/") else "link", sample)
+                    if name.startswith("+") or name.lower().startswith("joinchat/"):
+                        note_edge(me, key_of_name(name), "invite", sample)
+                    elif name.lower().endswith("bot"):
+                        note_node(key_of_name(name), username=name, kind="bot")
+                        note_edge(me, key_of_name(name), "bot", sample)
+                    else:
+                        note_edge(me, key_of_name(name), "link", sample)
                     other_trail.add(name)
+                # Who posted it (groups show the sender; channels usually don't).
+                # Only uploads of TAAI material, or files in a known pirate group:
+                # not everyone who chats.
+                sid = getattr(m, "from_id", None)
+                if isinstance(sid, types.PeerUser):
+                    blob = (m.message or "") + " " + ((m.file.name if m.file and m.file.name else "") or "")
+                    hits = course_hits(blob)
+                    taai_post = mentions_taai(blob) or mentions_manoj(blob) or "lyst" in blob.lower() or (hits and (score > 0 or len(hits) > 1))
+                    # A TAAI file, or a sale post: not someone merely talking about TAAI.
+                    sells = re.search(r"(₹|rs\.?|inr)\s?\d|\bfee\b|\bprice\b|\bdm\b|25k", m.message or "", re.I)
+                    upload = taai_post and (m.file or sells)
+                    if upload or (m.file and me in pirates):
+                        note_edge(note_person(sid.user_id, getattr(m, "sender", None)), me, "uploaded" if upload else "posted", sample)
                 fid = getattr(getattr(m, "fwd_from", None), "from_id", None)
+                if isinstance(fid, types.PeerUser):
+                    note_edge(me, note_person(fid.user_id, getattr(getattr(m, "forward", None), "sender", None)), "forward", sample)
                 if isinstance(fid, types.PeerChannel):
                     src = getattr(getattr(m, "forward", None), "chat", None)  # cached with the messages: no extra call
                     if isinstance(src, types.Channel):
@@ -645,6 +694,13 @@ async def scan():
                 score += min(6, 2 * len(near)) + (1 if any((me, x) in fwd_pairs for x in near) else 0)
                 shown = ", ".join(("@" + x[2:]) if x.startswith("u:") else x for x in near[:4])
                 reasons.append(f"Linked with {len(near)} known pirate channel{'s' if len(near) > 1 else ''}: {shown}")
+            # Same uploader: someone who uploaded or posted files here also did
+            # in a known pirate channel.
+            shared = sorted({c for u, chans in posted_in.items() if me in chans for c in chans if c in pirates and c != me})
+            if shared:
+                score += min(6, 3 * len(shared))
+                shown = ", ".join(("@" + x[2:]) if x.startswith("u:") else x for x in shared[:4])
+                reasons.append(f"Same uploader as known pirate channel{'s' if len(shared) > 1 else ''}: {shown}")
             note_node(me, tg_id=str(ch.id), username=uname, title=title, kind="channel" if ch.broadcast else "group",
                       subscribers=subs, restricted=False, score=score, reasons=list(dict.fromkeys(reasons))[:8], read_at=now_iso)
 

@@ -13,22 +13,28 @@ const MAX_NODES = 400;
 
 // Log identities use c:<id> for t.me/c/<id>; the scanner uses tg:<id> (same id).
 const toKey = (id) => (id && id.startsWith('c:') ? 'tg:' + id.slice(2) : id);
-const linkOf = (k) => (k.startsWith('u:') ? 'https://t.me/' + k.slice(2) : k.startsWith('tg:') ? 'https://t.me/c/' + k.slice(3) : k.startsWith('invite:') ? 'https://t.me/+' + k.slice(7) : null);
+const linkOf = (k, username) => (username ? 'https://t.me/' + username : k.startsWith('u:') ? 'https://t.me/' + k.slice(2) : k.startsWith('tg:') ? 'https://t.me/c/' + k.slice(3) : k.startsWith('invite:') ? 'https://t.me/+' + k.slice(7) : null);
+// person | bot | channel. People are saved by permanent id (user:<id>); a bot
+// link is known by its name (every bot username ends in "bot").
+const typeOf = (k, kind) => (kind === 'bot' || /^u:\w*bot$/i.test(k) ? 'bot' : kind === 'user' || k.startsWith('user:') ? 'person' : 'channel');
 
 export function buildGraph({ nodes = [], edges = [], reports = [], candidates = [] }) {
   const alias = new Map();
-  nodes.forEach(n => { if (n.tg_id && n.key !== 'tg:' + n.tg_id) alias.set('tg:' + n.tg_id, n.key); });
+  nodes.forEach(n => {
+    if (n.key.startsWith('user:')) { if (n.username) alias.set('u:' + n.username.toLowerCase(), n.key); }
+    else if (n.tg_id && n.key !== 'tg:' + n.tg_id) alias.set('tg:' + n.tg_id, n.key);
+  });
   const canon = (k) => alias.get(k) || k;
 
   const all = new Map();
   const get = (k) => {
-    if (!all.has(k)) all.set(k, { key: k, title: null, link: null, subs: null, kind: null, restricted: false, score: null, reasons: [],
+    if (!all.has(k)) all.set(k, { key: k, title: null, link: null, subs: null, kind: null, username: null, restricted: false, score: null, reasons: [],
       inLog: false, statuses: new Set(), runs: null, role: null, first: null, removed: null, find: null, read_at: null });
     return all.get(k);
   };
   for (const n of nodes) {
     const x = get(n.key);
-    Object.assign(x, { title: n.title || x.title, subs: n.subscribers ?? x.subs, kind: n.kind || x.kind, restricted: !!n.restricted,
+    Object.assign(x, { title: n.title || x.title, subs: n.subscribers ?? x.subs, kind: n.kind || x.kind, username: n.username || null, restricted: !!n.restricted,
       score: n.score, reasons: Array.isArray(n.reasons) ? n.reasons : [], read_at: n.read_at || null });
   }
   for (const r of reports) {
@@ -74,6 +80,16 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
     }
   } catch (e) { /* families are extra; the graph stands without them */ }
 
+  // Who uploaded TAAI files (or posted files in a pirate group) where.
+  const postedIn = new Map(), uploader = new Set();
+  for (const e of edges) {
+    if (e.kind !== 'uploaded' && e.kind !== 'posted') continue;
+    const u = canon(e.src), c = canon(e.dst);
+    if (!postedIn.has(u)) postedIn.set(u, new Set());
+    postedIn.get(u).add(c);
+    if (e.kind === 'uploaded') uploader.add(u);
+  }
+
   const nb = new Map();
   for (const p of pairs.values()) {
     if (!nb.has(p.a)) nb.set(p.a, new Set());
@@ -92,6 +108,10 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
   for (const x of all.values()) {
     if (OWN_KEYS.has(x.key)) continue;
     const near = [...(nb.get(x.key) || [])].filter(k => pirates.has(k) && k !== x.key);
+    const type = typeOf(x.key, x.kind);
+    // A channel that shares an uploader with a known pirate channel.
+    const shared = new Set();
+    if (type === 'channel') for (const chans of postedIn.values()) if (chans.has(x.key)) chans.forEach(c => { if (c !== x.key && pirates.has(c)) shared.add(c); });
     let state;
     if (cleared(x)) state = 'cleared';
     else if (confirmed(x)) {
@@ -99,11 +119,14 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
       state = x.restricted || (st.length && st.every(s => s === 'removed')) ? 'removed' : 'pirate';
     } else if (x.restricted) state = 'removed';
     // Suspect: 2+ pirate neighbours, or the scanner flagged it (score / find).
-    else if (near.length >= 2 || (x.score || 0) >= 4 || (x.find && x.find.status === 'new')) state = 'suspect';
+    // People: uploaded TAAI files or a sale post somewhere, or tied to 2+ pirates.
+    else if (near.length >= 2 || shared.size || (x.score || 0) >= 4 || (x.find && x.find.status === 'new') || (type !== 'channel' && uploader.has(x.key))) state = 'suspect';
     else if (near.length) state = 'linked'; // one pirate links to it: often an ordinary channel
     else continue; // not tied to any pirate: noise
     out.push({
-      key: x.key, title: x.title, link: x.link || linkOf(x.key), subs: x.subs, kind: x.kind, state,
+      key: x.key, title: x.title, link: x.link || linkOf(x.key, x.username), username: x.username, type, subs: x.subs, kind: x.kind, state,
+      tgId: x.key.startsWith('user:') ? x.key.slice(5) : null, uploads: type !== 'channel' ? [...(postedIn.get(x.key) || [])].length : 0,
+      sharedUploader: [...shared].length,
       inLog: x.inLog, statuses: [...x.statuses], runs: x.runs, role: x.role, first: x.first, removed: x.removed,
       score: x.score, reasons: x.reasons.slice(0, 6), find: x.find, read: !!x.read_at, near: near.length,
     });

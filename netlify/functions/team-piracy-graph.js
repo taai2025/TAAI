@@ -16,7 +16,7 @@ export async function handler(event, context) {
   let ready = true, nodes = [], edges = [];
   try {
     [nodes, edges] = await Promise.all([
-      fetchAllRows(() => s.from('piracy_nodes').select('key, tg_id, title, kind, subscribers, restricted, score, reasons, read_at').order('key')),
+      fetchAllRows(() => s.from('piracy_nodes').select('key, tg_id, username, title, kind, subscribers, restricted, score, reasons, read_at').order('key')),
       fetchAllRows(() => s.from('piracy_edges').select('src, dst, kind, count, sample').order('src').order('dst').order('kind')),
     ]);
   } catch (e) { ready = false; nodes = []; edges = []; }
