@@ -2287,6 +2287,17 @@ html body .nav-logo::after { background: #F3EFFF !important; -webkit-backdrop-fi
 @keyframes mfsq-wob { 0%, 80%, 100% { rotate: 8deg; scale: 1; } 85% { rotate: -2deg; scale: 1.06; } 90% { rotate: 12deg; scale: .98; } 95% { rotate: 6deg; scale: 1.01; } }
 @keyframes mfsq-shine { 0%, 70% { translate: -120% 0; } 90%, 100% { translate: 320% 0; } }
 </style>
+<style>
+/* Touch screens (2026-12-12): no hover look left stuck on a tapped question
+   square (the press still shows), and on phones each square's tap area
+   reaches into the gaps around it so small squares are easier to hit. */
+@media (hover: none) {
+  html body #root .feat-palette-q.pq-clickable:hover:not(:active):not(#_) { transform: none !important; box-shadow: none !important; }
+  html body #root .feat-palette-q.pq-clickable:active:not(#_) { transform: scale(0.9) !important; }
+  html body #root .feat-palette-q { position: relative; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+  html body #root .feat-palette-q.pq-clickable::after { content: ''; position: absolute; inset: -4px; }
+}
+</style>
 </head>
 <body data-float-stack>
 <div id="root"></div>
@@ -2543,8 +2554,8 @@ function MockInterface() {
   return (
     <div className="hero-visual">
       <div className={`device-scene${sceneHovered ? ' scene-hover' : ''}`}
-           onMouseEnter={() => setSceneHovered(true)}
-           onMouseLeave={() => setSceneHovered(false)}>
+           onPointerEnter={e => { if (e.pointerType === 'mouse') setSceneHovered(true); }}
+           onPointerLeave={e => { if (e.pointerType === 'mouse') setSceneHovered(false); }}>
 
         {/* ── iMac ── */}
         <div className="imac-group">
