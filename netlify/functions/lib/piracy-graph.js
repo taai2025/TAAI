@@ -80,7 +80,10 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
     if (sample && !p.sample) p.sample = sample;
     if (why) p.why = why;
   };
-  for (const e of edges) addPair(e.src, e.dst, e.kind, e.count, e.sample);
+  // Bots as group admins are tools (Rose, SangMata...), not pirates: skipped.
+  const botKey = new Set(nodes.filter(n => n.kind === 'bot').map(n => n.key));
+  const edgesUsed = edges.filter(e => !(e.kind === 'admin' && (botKey.has(e.src) || /bot$/i.test(e.src))));
+  for (const e of edgesUsed) addPair(e.src, e.dst, e.kind, e.count, e.sample);
   try {
     for (const f of buildFamilies(reports, candidates)) {
       for (const w of f.why) addPair(toKey(w.a), toKey(w.b), 'same', 1, null, w.why.join('; '));
@@ -89,7 +92,7 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
 
   // Who uploaded TAAI files (or posted files in a pirate group) where.
   const postedIn = new Map(), uploader = new Set(), adminOf = new Map();
-  for (const e of edges) {
+  for (const e of edgesUsed) {
     if (e.kind === 'admin') { const u = canon(e.src); if (!adminOf.has(u)) adminOf.set(u, new Set()); adminOf.get(u).add(canon(e.dst)); continue; }
     if (e.kind !== 'uploaded' && e.kind !== 'posted') continue;
     const u = canon(e.src), c = canon(e.dst);
@@ -134,7 +137,7 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
     // or an admin of a known pirate group.
     // Channels need TAAI evidence (or a shared uploader); people, bots and
     // credits are suspects through their ties to pirates.
-    else if ((type === 'channel' && (taai(x) || shared.size || comeback || (x.find && x.find.status === 'new' && hasTaai(x.find.reasons))))
+    else if ((type === 'channel' && (taai(x) || shared.size || comeback || (x.find && x.find.status === 'new' && !x.read_at && hasTaai(x.find.reasons))))
       || (type !== 'channel' && (near.length >= 2 || uploader.has(x.key) || [...(adminOf.get(x.key) || [])].some(c => pirates.has(c))))) state = 'suspect';
     // Tied to 2+ TAAI pirates but no TAAI content seen: the same operators'
     // other brands' piracy (PW, Scaler...). Kept visible, not a suspect.

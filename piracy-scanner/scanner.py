@@ -90,6 +90,7 @@ SESSION = os.environ.get("TG_SESSION", "").strip()
 ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip() or None
 
 MIN_SCORE = 4
+TAAI_MIN = 4               # TAAI evidence a find needs (a bare mention of TAAI is 3)
 MAX_RESOLVES = 80          # username lookups per run (Telegram limits these)
 MAX_FRONTIER = 25          # of those, for unread channels that known pirates link to
 RECHECK_BLOCKED_DAYS = 7   # channels Telegram blocked: look them up again only this often
@@ -955,9 +956,10 @@ async def scan():
                 try:
                     admins = await call(client.get_participants, ch, filter=types.ChannelParticipantsAdmins(), limit=50)
                     for u in admins or []:
+                        if u.bot:
+                            continue  # group tools (Rose, SangMata...) are admins of thousands of groups
                         note_edge(note_person(u.id, u), me, "admin", link)
-                        if not u.bot:
-                            people.append(u)
+                        people.append(u)
                 except Stop:
                     raise
                 except Exception:
@@ -1003,7 +1005,7 @@ async def scan():
             # Evidence: the TAAI posts of a channel with TAAI content, saved as
             # they are now; cloud links from its posts (all of them when the
             # channel has TAAI content, else only the TAAI posts).
-            if taai_score > 0 and me not in cleared:
+            if taai_score >= TAAI_MIN and me not in cleared:
                 for m in sample_msgs:
                     post = f"{link}/{m.id}"
                     snd = getattr(m, "sender", None)
@@ -1020,14 +1022,16 @@ async def scan():
                     }
                     rec["record_sha256"] = hashlib.sha256(json.dumps(rec, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
                     captures.setdefault(post, rec)
-            cloud_src = uniq.values() if (taai_score > 0 or me in pirates) and me not in cleared else sample_msgs
+            cloud_src = uniq.values() if (taai_score >= TAAI_MIN or me in pirates) and me not in cleared else sample_msgs
             for m in cloud_src:
                 for url, host in cloud_links_in(m):
                     clouds.setdefault(url, {"url": url[:500], "host": host, "channel_link": link, "channel_title": title,
                                             "post_link": f"{link}/{m.id}", "snippet": (m.message or "")[:300], "last_seen_at": now_iso})
 
-            # A find needs TAAI evidence; links to pirates only add to its score.
-            if taai_score > 0 and score >= MIN_SCORE and me not in cleared:
+            # A find needs real TAAI evidence (TAAI_MIN): a post merely
+            # mentioning TAAI (3) isn't enough, teachers' own channels do that.
+            # Links to pirates only add to its score.
+            if taai_score >= TAAI_MIN and score >= MIN_SCORE and me not in cleared:
                 pirates.add(me)
                 reasons = list(dict.fromkeys(reasons))
                 found[link] = {
