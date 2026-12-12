@@ -9,6 +9,10 @@ export const AUDIT_TABLE = 'piracy_audit';
 const clip = (v, n) => (v == null ? null : String(v).slice(0, n));
 
 export async function piracyAudit(supabase, actor, action, target, detail) {
+  // Under `netlify dev` the functions talk to the production database, and
+  // this log can never be cleaned: local clicks are not recorded unless
+  // PIRACY_AUDIT_DEV=1 is set on purpose.
+  if (process.env.NETLIFY_DEV === 'true' && process.env.PIRACY_AUDIT_DEV !== '1') return;
   try {
     const row = { actor: clip(actor || 'unknown', 200), action: clip(action, 80), target: clip(target, 500), detail: detail == null ? null : detail };
     const { error } = await supabase.from(AUDIT_TABLE).insert(row);
