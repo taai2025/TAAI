@@ -30,7 +30,16 @@ export async function handler(event, context) {
   } catch (e) { /* scanner tables not set up */ }
 
   try {
-    return json(200, { ready, graph: buildGraph({ nodes, edges, reports, candidates }) });
+    let members = [];
+    try {
+      const [mem, nets] = await Promise.all([
+        fetchAllRows(() => s.from('piracy_network_members').select('network_id, key, link').order('id')),
+        fetchAllRows(() => s.from('piracy_networks').select('id, name').order('id')),
+      ]);
+      const names = new Map(nets.map(n => [n.id, n.name]));
+      members = mem.map(m => Object.assign(m, { network_name: names.get(m.network_id) }));
+    } catch (e) { /* tables not added yet */ }
+    return json(200, { ready, graph: buildGraph({ nodes, edges, reports, candidates, members }) });
   } catch (e) {
     return json(500, { error: e.message });
   }

@@ -788,6 +788,36 @@
   .ev-upload input[type=file] { font-size: 13px; color: var(--ink); max-width: 100%; }
   .ev-up-row { display: grid; grid-template-columns: 180px 1fr; gap: 10px; }
   .ev-queue > summary { text-transform: none; }
+  /* Action pool, networks, drafts (2026-12-13) */
+  .pir-found-main { flex: 1; min-width: 0; }
+  .pir-found-held { border-color: #7c3aed; }
+  .pool-sel { display: flex; align-items: center; padding-top: 3px; }
+  .pool-sel input { width: 18px; height: 18px; margin: 0; }
+  .pool-hold { font-size: 13px; padding: 8px 10px; border-radius: 8px; border: 1px solid #7c3aed; color: #c4b5fd; background: rgba(124,58,237,0.1); margin: 4px 0 10px; overflow-wrap: anywhere; }
+  .pool-note { font-size: 13px; padding: 6px 10px; border-left: 3px solid var(--line); margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .pool-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+  .pool-list > li { display: flex; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; flex-wrap: wrap; }
+  .pool-list > li:first-child { border-top: 0; padding-top: 0; }
+  .pool-li-body { flex: 1; min-width: 0; }
+  .pool-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; width: 100%; }
+  .pool-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 18px 0 4px; }
+  .pool-head .cmp-h { margin: 0; }
+  .pool-notes { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-soft, #888); margin-bottom: 10px; }
+  .pool-notes textarea, .pool-add input, .pool-add select { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); box-sizing: border-box; }
+  .pool-notes textarea { width: 100%; }
+  .pool-add { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.2fr) auto; gap: 6px; margin-top: 8px; }
+  .pool-add input, .pool-add select { width: 100%; min-width: 0; }
+  .pool-sec > summary, .pool-net > summary { text-transform: none; }
+  .pool-list > li > .pool-sel { align-self: flex-start; }
+  .pir-selbar { position: sticky; top: 8px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--purple, #a78bfa); border-radius: 10px; background: var(--bg, #111); margin: 0 0 12px; font-size: 13px; }
+  .pir-draftbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; }
+  .pir-modal { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .pir-modal-box { width: min(440px, 100%); max-height: 90vh; overflow: auto; background: var(--bg, #111); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  .pir-modal-box label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-soft, #888); }
+  .pir-modal-box label.ev-check { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); }
+  .pir-modal-box input:not([type=checkbox]), .pir-modal-box select { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); width: 100%; box-sizing: border-box; }
+  .pir-modal-box select option, .pool-add select option { background: #111; color: #eee; }
+  @media (max-width: 600px) { .pool-add { grid-template-columns: 1fr 1fr; } .pool-add input:first-child { grid-column: 1 / -1; } }
   /* Sub-tab rows wider than a phone scroll sideways inside themselves, not the page (2026-12-13). */
   .tabs.subtabs, .tabs.ev-view-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .tabs.subtabs::-webkit-scrollbar, .tabs.ev-view-tabs::-webkit-scrollbar { display: none; }

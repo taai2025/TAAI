@@ -25,7 +25,7 @@ const linkOf = (k, username) => (username ? 'https://t.me/' + username : k.start
 // video thumbnails: the same credit across channels ties the copies together.
 const typeOf = (k, kind) => (k.startsWith('credit:') ? 'credit' : kind === 'bot' || /^u:\w*bot$/i.test(k) ? 'bot' : kind === 'user' || k.startsWith('user:') ? 'person' : 'channel');
 
-export function buildGraph({ nodes = [], edges = [], reports = [], candidates = [] }) {
+export function buildGraph({ nodes = [], edges = [], reports = [], candidates = [], members = [] }) {
   const alias = new Map();
   nodes.forEach(n => {
     if (n.key.startsWith('user:')) { if (n.username) alias.set('u:' + n.username.toLowerCase(), n.key); }
@@ -64,6 +64,15 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
     x.title = x.title || c.title;
     x.link = x.link || c.link;
     if (x.subs == null) x.subs = c.subscribers;
+  }
+
+  // Members of pirate networks made in /team (2026-12-13).
+  for (const m of members) {
+    const k = m.key && /^(user|u|tg|invite):/.test(m.key) ? canon(m.key) : (m.link ? canon(toKey(identityOf(m.link))) : null);
+    if (!k || !all.has(k)) continue;
+    const x = all.get(k);
+    x.inNetwork = true;
+    (x.networks || (x.networks = [])).push(m.network_name || 'network');
   }
 
   // Links: scanner edges, merged per pair, plus "same pirate" from re-upload
@@ -112,7 +121,7 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
   // scanner's own high scorers also count when counting a channel's pirate
   // neighbours (as the scanner does), but are drawn as suspects until reviewed.
   const cleared = (x) => !!(x.find && x.find.status === 'dismissed');
-  const confirmed = (x) => !OWN_KEYS.has(x.key) && !cleared(x) && (x.inLog || (x.find && x.find.status === 'confirmed'));
+  const confirmed = (x) => !OWN_KEYS.has(x.key) && !cleared(x) && (x.inLog || x.inNetwork || (x.find && ['confirmed', 'pending', 'hold'].includes(x.find.status)));
   const taai = (x) => hasTaai(x.reasons) && (x.score || 0) >= 4;
   const pirates = new Set([...all.values()].filter(x => confirmed(x) || (!OWN_KEYS.has(x.key) && !cleared(x) && taai(x) && !x.restricted)).map(x => x.key));
 
@@ -149,7 +158,7 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
       tgId: x.key.startsWith('user:') ? x.key.slice(5) : null, uploads: type !== 'channel' ? [...(postedIn.get(x.key) || [])].length : 0,
       adminOf: [...(adminOf.get(x.key) || [])].filter(c => pirates.has(c)).length,
       sharedUploader: [...shared].length,
-      inLog: x.inLog, statuses: [...x.statuses], runs: x.runs, role: x.role, first: x.first, removed: x.removed,
+      inLog: x.inLog, networks: x.networks || null, statuses: [...x.statuses], runs: x.runs, role: x.role, first: x.first, removed: x.removed,
       score: x.score, reasons: x.reasons.slice(0, 6), find: x.find, read: !!x.read_at, near: near.length,
     });
   }

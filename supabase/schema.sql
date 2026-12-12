@@ -1914,3 +1914,56 @@ CREATE TABLE IF NOT EXISTS piracy_learned_terms (
 );
 ALTER TABLE piracy_learned_terms ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_learned_terms TO service_role;
+
+-- Pirate networks (cases made in /team), the action pool and saved notice
+-- drafts (2026-12-13). /team > Piracy > Action pool.
+-- A find can be parked: status 'pending' (piracy, act later) or 'hold'
+-- (investigation going on: no notice can be drafted or logged for it).
+ALTER TABLE piracy_candidates ADD COLUMN IF NOT EXISTS action_note TEXT;
+ALTER TABLE piracy_candidates ADD COLUMN IF NOT EXISTS action_by   TEXT;
+ALTER TABLE piracy_candidates ADD COLUMN IF NOT EXISTS action_at   TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS piracy_networks (
+  id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name         TEXT NOT NULL,
+  notes        TEXT,
+  state        TEXT NOT NULL DEFAULT 'pending',   -- pending (yet to act) | investigating (on hold) | acting | closed
+  hold_reason  TEXT,
+  created_by   TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE piracy_networks ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_networks TO service_role;
+
+CREATE TABLE IF NOT EXISTS piracy_network_members (
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  network_id  BIGINT NOT NULL REFERENCES piracy_networks(id) ON DELETE CASCADE,
+  key         TEXT NOT NULL,      -- https://t.me/... link, user:<Telegram id>, pay:<UPI id>, cloud:<url>, ...
+  kind        TEXT,               -- channel | group | invite | person | bot | payment | cloud | other
+  label       TEXT,
+  link        TEXT,
+  role        TEXT,               -- uploader, seller, admin, mirror ...
+  note        TEXT,
+  added_by    TEXT,
+  added_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (network_id, key)
+);
+ALTER TABLE piracy_network_members ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_network_members TO service_role;
+
+CREATE TABLE IF NOT EXISTS piracy_drafts (
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind        TEXT NOT NULL,              -- takedown | legal
+  title       TEXT,
+  network_id  BIGINT REFERENCES piracy_networks(id) ON DELETE SET NULL,
+  body        JSONB NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'draft',   -- draft | sent | discarded
+  created_by  TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_by  TEXT,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at     TIMESTAMPTZ
+);
+ALTER TABLE piracy_drafts ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_drafts TO service_role;

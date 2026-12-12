@@ -14,6 +14,7 @@
 import { getSupabase, json, requireAdmin } from './lib/supabase.js';
 import { requireSection } from './lib/team-access.js';
 import { PIRACY_TABLE, checkPiracyLinks, addPiracyItems, piracyIngestKey } from './lib/piracy.js';
+import { holdConflict } from './lib/piracy-hold.js';
 import { piracyAudit, actorOf } from './lib/piracy-audit.js';
 import { buildFamilies, identityOf } from './lib/piracy-reupload.js';
 
@@ -113,6 +114,8 @@ export async function handler(event, context) {
 
   if (event.httpMethod === 'POST' && body.action === 'add') {
     if (!Array.isArray(body.items) || !body.items.length) return json(400, { error: 'nothing to add' });
+    const conflict = await holdConflict(supabase, body.items.map(i => i && i.link));
+    if (conflict) return json(409, { error: conflict, hold: true });
     try {
       const r = await addPiracyItems(supabase, { items: body.items, notice_label: body.notice_label, reported_on: body.reported_on });
       if (r.empty) return json(400, { error: 'no valid Telegram links' });
@@ -148,13 +151,18 @@ export async function handler(event, context) {
   }
 
   if (event.httpMethod === 'PATCH' && body.candidate) {
-    if (!body.id || !['new', 'confirmed', 'dismissed'].includes(body.status)) return json(400, { error: 'id and a valid status required' });
+    // pending = piracy, act later; hold = investigation going on (2026-12-13).
+    if (!body.id || !['new', 'pending', 'hold', 'confirmed', 'dismissed'].includes(body.status)) return json(400, { error: 'id and a valid status required' });
     const { data: before } = await supabase.from('piracy_candidates').select('*').eq('id', body.id).maybeSingle();
-    const { error } = await supabase.from('piracy_candidates')
-      .update({ status: body.status, reviewed_at: body.status === 'new' ? null : new Date().toISOString() }).eq('id', body.id);
+    if (body.status === 'confirmed' && before && before.status === 'hold') return json(409, { error: 'This find is on hold for an investigation. Release the hold first.', hold: true });
+    const patch = { status: body.status, reviewed_at: body.status === 'new' ? null : new Date().toISOString() };
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 1000) : null;
+    let { error } = await supabase.from('piracy_candidates')
+      .update(Object.assign({}, patch, { action_note: note, action_by: ['pending', 'hold'].includes(body.status) ? actorOf(auth) : null, action_at: ['pending', 'hold'].includes(body.status) ? patch.reviewed_at : null })).eq('id', body.id);
+    if (error && /action_/.test(error.message)) ({ error } = await supabase.from('piracy_candidates').update(patch).eq('id', body.id)); // columns not added yet
     if (error) return json(500, { error: error.message });
     await piracyAudit(supabase, actorOf(auth), 'find_reviewed', before ? (before.link || before.title || String(body.id)) : String(body.id), {
-      id: body.id, from: before ? before.status : null, to: body.status,
+      id: body.id, from: before ? before.status : null, to: body.status, note: note || undefined,
     });
     return json(200, { ok: true });
   }

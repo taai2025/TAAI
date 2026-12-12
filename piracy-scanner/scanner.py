@@ -615,11 +615,16 @@ async def scan():
     cleared = set()       # finds the team marked "Not piracy": never a known pirate
     for row in db.all_rows("piracy_candidates", "link,status"):
         k = key_of_link(row.get("link"))
-        if k and row.get("status") == "confirmed":
+        if k and row.get("status") in ("confirmed", "pending", "hold"):  # notice sent, act later, or investigating
             pirates.add(canon(k))
         elif k and row.get("status") == "dismissed":
             cleared.add(canon(k))
-    confirmed = set(pirates)  # log + marked confirmed: the only chats terms are learned from
+    # Members of pirate networks made in /team count as confirmed too.
+    for row in db.all_rows("piracy_network_members", "link"):
+        k = key_of_link(row.get("link"))
+        if k:
+            pirates.add(canon(k))
+    confirmed = set(pirates)  # log, confirmed / act later / on hold, networks: the only chats terms are learned from
     # Earlier high scorers count only with TAAI evidence: links alone spread
     # into other brands' piracy (the first network run, 2026-12-12).
     for k, n in old_nodes.items():
