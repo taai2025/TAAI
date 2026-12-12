@@ -137,9 +137,9 @@ def course_hits(text):
 TME_RE = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/(\+[\w-]+|joinchat/[\w-]+|[A-Za-z0-9_]{5,32})(?:/\d+)?", re.I)
 AT_RE = re.compile(r"(?<![\w@])@([A-Za-z0-9_]{5,32})")
 SKIP_USERNAMES = {"joinchat", "share", "addstickers", "proxy", "iv", "s", "c"}
-# TAAI's own Telegram (lowercase usernames). Never flagged: the first real run
+# TAAI's own Telegram (lowercase usernames; both confirmed 2026-12-12). Never flagged: the first real run
 # (2026-12-12) listed @ManojGateDA, the group the website links to, as a find.
-OWN_USERNAMES = {"manojgateda"}
+OWN_USERNAMES = {"manojgateda", "manoj_gate_dsai"}
 
 
 def taken_down(ch):
