@@ -8284,6 +8284,19 @@
   // A person opening the file (not a thumbnail): the custody log records it (2026-12-12).
   function evOpenUrl(u) { return u + (u.indexOf('?') === -1 ? '?' : '&') + 'open=1'; }
   function evDownloadUrl(f) { return f.url + (f.url.indexOf('?') === -1 ? '?' : '&') + 'download=' + encodeURIComponent(evName(f.path)); }
+  // Escapes text and turns every web link in it (http(s)://..., or a bare
+  // t.me/... link) into a link that opens in a new tab.
+  function pirLinkify(text) {
+    var s = String(text || ''), out = '', last = 0, m;
+    var re = /(?:https?:\/\/|\b(?:t\.me|telegram\.me)\/)[^\s,;<>"')\]]+/gi;
+    while ((m = re.exec(s))) {
+      var u = m[0].replace(/[.:!?]+$/, '');
+      var href = /^https?:/i.test(u) ? u : 'https://' + u;
+      out += escapeHtml(s.slice(last, m.index)) + '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener">' + escapeHtml(u) + '</a>';
+      last = m.index + u.length;
+    }
+    return out + escapeHtml(s.slice(last));
+  }
   function evCardHtml(f) {
     var isImg = /^image\//.test(f.type || '');
     var inDrive = f.stored === 'drive' && f.drive_link && !f.url;
@@ -8300,8 +8313,8 @@
       '<div class="ev-meta">' +
         '<div class="ev-title">' + escapeHtml(f.target ? f.target.replace(/_/g, ' ') : evName(f.path)) + '</div>' +
         '<div class="field-hint">Captured ' + escapeHtml(f.captured_on ? pirFmtDate(f.captured_on) : 'date unknown') + (f.bytes ? ' · ' + Math.round(f.bytes / 1024).toLocaleString('en-IN') + ' KB' : '') + '</div>' +
-        (f.what ? '<div class="ev-what">' + escapeHtml(f.what) + '</div>' : '') +
-        (f.links ? '<div class="ev-links">' + escapeHtml(f.links) + '</div>' : '') +
+        (f.what ? '<div class="ev-what">' + pirLinkify(f.what) + '</div>' : '') +
+        (f.links ? '<div class="ev-links">' + pirLinkify(f.links) + '</div>' : '') +
         '<div class="ev-hash" title="SHA-256 fingerprint of the original file">SHA-256 ' + escapeHtml(f.sha256 || '') + '</div>' +
         (inDrive ? '<div class="field-hint">Stored in Google Drive' + (f.drive_locked ? ', marked read-only' : '') + '. Checked against this fingerprint when uploaded.</div><div class="ev-actions"><a class="btn btn-small" href="' + escapeHtml(f.drive_link) + '" target="_blank" rel="noopener">Open in Google Drive</a></div>'
           : f.url ? '<div class="ev-actions"><a class="btn btn-small" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener">Open</a><a class="btn btn-small" href="' + escapeHtml(f.download || evDownloadUrl(f)) + '">Download</a>' + driveBtn + '</div>' : '') +
@@ -8409,7 +8422,7 @@
       var open = !!q || ev.open[key];
       var meta = [['Request', r.request], ['Status', r.status], ['Channel link / ID', r.channel_link], ['Infringing links', r.links], ['Associated accounts', r.accounts], ['Network / operator', r.network], ['Notes', r.notes], ['Evidence remarks', r.evidence]]
         .filter(function (m) { return m[1]; })
-        .map(function (m) { return '<dt>' + escapeHtml(m[0]) + '</dt><dd>' + escapeHtml(m[1]) + '</dd>'; }).join('');
+        .map(function (m) { return '<dt>' + escapeHtml(m[0]) + '</dt><dd>' + pirLinkify(m[1]) + '</dd>'; }).join('');
       var cards = r.files.map(function (pth) {
         var f = byPath[pth]; if (!f) return '';
         var later = evIso(r) && f.captured_on && f.captured_on > evIso(r);
