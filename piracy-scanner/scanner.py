@@ -20,7 +20,14 @@ How it finds things
      permanent Telegram id (user:<id>, kept when they rename): who uploads
      TAAI files in a group, who posts files in a known pirate group, whose
      posts get forwarded, and @handles mentioned in pirate posts (bots by
-     their name: every bot username ends in "bot"). A channel linked with 2+ known pirates (the
+     their name: every bot username ends in "bot").
+  5. Behind the channels (2026-12-12): a channel's comment group is read too;
+     the admins of suspect groups are saved, and each admin or TAAI uploader
+     is looked up once: links in their bio, their personal channel, channels
+     named after them. Credits ("ripped by", "uploaded by @x") in captions,
+     and text on video thumbnails (read by Claude Haiku, when
+     ANTHROPIC_API_KEY is set), tie copies back to the few people who rip
+     the courses: the same credit across channels links them. A channel linked with 2+ known pirates (the
      takedown log, confirmed finds, earlier high scorers) scores even if it
      never says TAAI, and each run first visits the unread channels known
      pirates point at most.
@@ -73,6 +80,7 @@ SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
 # The saved Telegram login as a text string (made once with login.py). Used on
 # GitHub Actions, where there is no disk to keep a .session file between runs.
 SESSION = os.environ.get("TG_SESSION", "").strip()
+ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip() or None
 
 MIN_SCORE = 4
 MAX_RESOLVES = 80          # username lookups per run (Telegram limits these)
@@ -84,6 +92,14 @@ RECENT_POSTS = 60
 DEEP_POSTS = 1000          # posts checked file by file in hubs and known pirates
 MAX_DEEP = 12              # channels read that deeply per run
 FP_MIN_BYTES = 1_000_000   # files smaller than this are too common to fingerprint
+MAX_ADMIN_GROUPS = 15      # suspect groups whose admin list is read per run
+MAX_PEOPLE_LOOKUPS = 15    # admins / uploaders looked up (bio, personal channel, namesakes)
+MAX_THUMBS = 40            # video thumbnails read for credits per run
+THUMB_MODEL = "claude-haiku-5-5"
+ANTHROPIC_KEY = None       # set after .env is loaded
+
+CREDIT_WORDS = r"(?:credits?|ripped\s+by|rip\s+by|uploaded\s+by|upload\s+by|leaked\s+by|courtesy|shared\s+by|provided\s+by)"
+CREDIT_RE = re.compile(CREDIT_WORDS + r"\s*[:\-–=]?\s*(@?[A-Za-z0-9_][\w .&-]{2,40})", re.I)
 
 # Other coaching brands: a channel sharing several of them is a piracy hub,
 # where TAAI files can sit renamed among everyone else's.
@@ -201,6 +217,28 @@ def key_of_link(link):
     if m.group(3) or m.group(4):
         return "invite:" + (m.group(3) or m.group(4))
     return "u:" + m.group(5).lower()
+
+
+def credits_in(text):
+    """Who a caption credits: ('u', handle) or ('credit', name)."""
+    out = set()
+    for m in CREDIT_RE.finditer(text or ""):
+        v = m.group(1).strip(" .-&")
+        v = re.split(r"[\n|,;]| {2,}| (?:join|for|on|in|and|at|from)\b", v, maxsplit=1, flags=re.I)[0].strip(" .-&")
+        if v.startswith("@") and re.fullmatch(r"@[A-Za-z0-9_]{5,32}", v):
+            out.add(("u", v[1:]))
+        elif not v.startswith("@") and 3 <= len(v) <= 40 and not mentions_taai(v) and "manoj" not in v.lower():
+            out.add(("credit", v))
+    return out
+
+
+def credit_name(name):
+    """'Ripped by Dark Uploads' -> 'Dark Uploads' (same ripper from a caption or a thumbnail)."""
+    return re.sub(r"^\s*" + CREDIT_WORDS + r"\s*[:\-–=]?\s*", "", str(name), flags=re.I).strip(" .-&")
+
+
+def credit_key(name):
+    return "credit:" + re.sub(r"[^a-z0-9]+", "", norm(credit_name(name)))
 
 
 def links_in(message):
@@ -361,6 +399,65 @@ def chan_link(ch):
     return ("https://t.me/" + uname) if uname else ("https://t.me/c/" + str(ch.id)), uname
 
 
+THUMB_PROMPT = (
+    "These are thumbnails of videos from Telegram channels that share pirated online courses. "
+    "For each image, copy any visible text that credits who uploaded, ripped or shares it: Telegram handles "
+    "(@name), t.me links, channel names, websites, or watermark credits such as 'Ripped by X'. Ignore the course "
+    "or teacher name and lesson titles. Do not guess; use empty lists when nothing like that is visible. "
+    'Answer with JSON only: [{"i": 1, "handles": ["@x"], "links": ["t.me/x"], "credits": ["X Uploads"]}]'
+)
+
+
+async def read_thumbnails(client, thumbs, note_node, note_edge):
+    """Small video thumbnails, 8 per Claude request (Haiku, cheap)."""
+    import anthropic, base64
+    ai = anthropic.AsyncAnthropic(api_key=ANTHROPIC_KEY)
+    imgs = []
+    for m, chan, post in thumbs:
+        try:
+            data = await call(client.download_media, m, file=bytes, thumb=-1)
+            if data and len(data) > 500:
+                imgs.append((data, chan, post))
+        except Stop:
+            raise
+        except Exception:
+            pass
+    found = 0
+    for i in range(0, len(imgs), 8):
+        batch = imgs[i:i + 8]
+        content = []
+        for j, (data, _, _) in enumerate(batch, 1):
+            content.append({"type": "text", "text": f"Image {j}:"})
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(data).decode()}})
+        content.append({"type": "text", "text": THUMB_PROMPT})
+        try:
+            r = await ai.messages.create(model=THUMB_MODEL, max_tokens=1500, messages=[{"role": "user", "content": content}])
+            text = "".join(b.text for b in r.content if getattr(b, "type", "") == "text")
+            items = json.loads(text[text.find("["): text.rfind("]") + 1])
+        except Exception as e:
+            print("thumbnail reading failed:", type(e).__name__)
+            continue
+        for it in items if isinstance(items, list) else []:
+            try:
+                data, chan, post = batch[int(it.get("i")) - 1]
+            except Exception:
+                continue
+            for h in it.get("handles") or []:
+                h = str(h).lstrip("@")
+                if re.fullmatch(r"[A-Za-z0-9_]{5,32}", h):
+                    note_edge(chan, key_of_name(h), "credited", post); found += 1
+            for l in it.get("links") or []:
+                m = TME_RE.search(str(l))
+                if m and m.group(1).lower() not in SKIP_USERNAMES:
+                    note_edge(chan, key_of_name(m.group(1)), "credited", post); found += 1
+            for c in it.get("credits") or []:
+                c = credit_name(c)
+                if 3 <= len(c) <= 40 and not mentions_taai(c) and not mentions_manoj(c):
+                    note_node(credit_key(c), title=c, kind="credit")
+                    note_edge(chan, credit_key(c), "credited", post); found += 1
+    print(f"thumbnails: {len(imgs)} read, {found} credits found")
+
+
 async def scan():
     if os.environ.get("GITHUB_ACTIONS") and not SESSION:
         print("Scanner not set up on GitHub (no TG_SESSION secret); skipping.")
@@ -434,6 +531,10 @@ async def scan():
 
     for e in old_edges:
         link_up(canon(e["src"]), canon(e["dst"]), e["kind"])
+    thumbs = []               # (message, channel key, post link) to read credits from
+    admin_groups = 0
+    people_done = set()
+    people_lookups = 0
     fps = db.fingerprints()   # size in bytes -> file name it was learned from
     new_fps = {}
     deep_reads = 0
@@ -605,11 +706,16 @@ async def scan():
             title = ch.title or ""
             reasons, score, samples, files = [], 0, [], []
             about, subs = "", getattr(ch, "participants_count", None)
+            linked = None
+            hub = False
             try:
                 full = await call(client, functions.channels.GetFullChannelRequest(ch))
                 if full:
                     about = full.full_chat.about or ""
                     subs = full.full_chat.participants_count or subs
+                    lid = getattr(full.full_chat, "linked_chat_id", None)
+                    if lid:
+                        linked = next((c for c in full.chats if getattr(c, "id", None) == lid), None)
             except Stop:
                 raise
             except Exception:
@@ -636,7 +742,7 @@ async def scan():
                 # TAAI video buried among other brands' courses is still found.
                 brands = {b for m in (recent or []) for b in OTHER_BRANDS
                           if b in norm((m.message or "") + " " + ((m.file.name if m.file and m.file.name else "") or ""))}
-                hub = len(brands) >= 3
+                hub = len(brands) >= 3  # noqa: F841 (read below)
                 if hub:
                     reasons.append("Piracy hub: shares courses from " + ", ".join(sorted(brands)[:5]))
                 if (hub or key_of(ch) in pirates or score > 0) and deep_reads < MAX_DEEP:
@@ -654,6 +760,25 @@ async def scan():
             uniq = {m.id: m for m in msgs if m}
             me = key_of(ch)
             alias["tg:" + str(ch.id)] = me
+            # The channel's comment group: read it right after this channel.
+            if isinstance(linked, types.Channel):
+                note_node(key_of(linked), tg_id=str(linked.id), username=getattr(linked, "username", None), title=linked.title, kind="group")
+                note_edge(me, key_of(linked), "comments", link)
+                before = len(queue)
+                enqueue(linked, depth, "comments of " + link)
+                if len(queue) > before:
+                    queue.insert(0, queue.pop())
+            # Post signatures (channels that sign posts show the admin's name).
+            signed = sorted({m.post_author for m in uniq.values() if getattr(m, "post_author", None)})
+            if signed:
+                reasons.append("Posts signed by: " + ", ".join(signed[:5]))
+            for m in uniq.values():
+                for kind, v in credits_in(m.message or ""):
+                    if kind == "u":
+                        note_edge(me, key_of_name(v), "credited", f"{link}/{m.id}")
+                    else:
+                        note_node(credit_key(v), title=v, kind="credit")
+                        note_edge(me, credit_key(v), "credited", f"{link}/{m.id}")
             # Network: every link in every post read, matching or not.
             other_trail = set()
             for m in uniq.values():
@@ -712,6 +837,8 @@ async def scan():
                     new_fps[size] = {"size_bytes": size, "name": fname[:200], "duration_s": int(getattr(m.file, "duration", 0) or 0) or None,
                                      "sample": f"{link}/{m.id}"}
                     fps[size] = fname[:200]  # later posts in this run match it too
+                if (taai or lyst or fp is not None) and m.file and getattr(m.document, "thumbs", None) and len(thumbs) < MAX_THUMBS:
+                    thumbs.append((m, me, f"{link}/{m.id}"))
                 if taai or lyst or fp is not None or (hits and (score > 0 or len(hits) > 1)):
                     if len(samples) < 6:
                         samples.append(f"{link}/{m.id}")
@@ -765,6 +892,61 @@ async def scan():
             note_node(me, tg_id=str(ch.id), username=uname, title=title, kind="channel" if ch.broadcast else "group",
                       subscribers=subs, restricted=False, score=score, reasons=list(dict.fromkeys(reasons))[:8], read_at=now_iso)
 
+            # Admins of suspect groups, and who they are (bio links, personal
+            # channel, channels named after them). Broadcast channels hide their
+            # admins; their comment group (read next) usually has the same ones.
+            suspect = score >= MIN_SCORE or me in pirates or hub
+            people = []
+            if suspect and getattr(ch, "megagroup", False) and admin_groups < MAX_ADMIN_GROUPS:
+                admin_groups += 1
+                try:
+                    admins = await call(client.get_participants, ch, filter=types.ChannelParticipantsAdmins(), limit=50)
+                    for u in admins or []:
+                        note_edge(note_person(u.id, u), me, "admin", link)
+                        if not u.bot:
+                            people.append(u)
+                except Stop:
+                    raise
+                except Exception:
+                    pass  # hidden admin list
+            if suspect:
+                for m in uniq.values():
+                    if isinstance(getattr(m, "from_id", None), types.PeerUser) and isinstance(getattr(m, "sender", None), types.User) and not m.sender.bot:
+                        if ("user:" + str(m.sender.id), me, "uploaded") in edges:
+                            people.append(m.sender)
+            for u in people:
+                if u.id in people_done or people_lookups >= MAX_PEOPLE_LOOKUPS:
+                    continue
+                people_done.add(u.id)
+                people_lookups += 1
+                pk = note_person(u.id, u)
+                try:
+                    fu = await call(client, functions.users.GetFullUserRequest(u))
+                    bio = (fu.full_user.about or "") if fu else ""
+                    if bio:
+                        note_node(pk, reasons=["Bio: " + bio[:160]])
+                        for name in {n for n in TME_RE.findall(bio)} | set(AT_RE.findall(bio)):
+                            if name.lower() in SKIP_USERNAMES:
+                                continue
+                            note_edge(pk, key_of_name(name), "bio", None)
+                            await resolve(name, depth + 1, "in the bio of " + pk)
+                    pcid = getattr(fu.full_user, "personal_channel_id", None) if fu else None
+                    pc = next((c for c in (fu.chats if fu else []) if getattr(c, "id", None) == pcid), None) if pcid else None
+                    if isinstance(pc, types.Channel):
+                        note_edge(pk, key_of(pc), "personal", None)
+                        enqueue(pc, depth + 1, "personal channel of " + pk)
+                    uname = getattr(u, "username", None)
+                    if uname and len(uname) >= 5:
+                        res = await call(client, functions.contacts.SearchRequest(q=uname, limit=10))
+                        for c2 in (res.chats if res else []):
+                            if isinstance(c2, types.Channel) and uname.lower()[:6] in ((c2.username or "") + " " + (c2.title or "")).lower().replace(" ", ""):
+                                note_edge(pk, key_of(c2), "named", None)
+                                enqueue(c2, depth + 1, "named after " + pk)
+                except Stop:
+                    raise
+                except Exception as e:
+                    print("person lookup failed:", type(e).__name__)
+
             if score >= MIN_SCORE and me not in cleared:
                 pirates.add(me)
                 reasons = list(dict.fromkeys(reasons))
@@ -778,6 +960,13 @@ async def scan():
                 if depth < MAX_DEPTH:
                     for name in list(trail) + sorted(other_trail - trail):
                         await resolve(name, depth + 1, "linked from " + link)
+
+        # Credits on video thumbnails ("ripped by", @handles, watermarks):
+        # the few people who rip the courses, seen through every copy.
+        if thumbs and ANTHROPIC_KEY:
+            await read_thumbnails(client, thumbs, note_node, note_edge)
+        elif thumbs:
+            print(f"{len(thumbs)} thumbnails not read (no ANTHROPIC_API_KEY)")
 
         # Invite links seen in matching posts: peek without joining
         for h, via in list(invites.items())[:40]:

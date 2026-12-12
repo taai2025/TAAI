@@ -32,3 +32,5 @@ jobs:
           TG_SESSION: ${{ secrets.TG_SESSION }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          # Optional: reads credits on video thumbnails (Claude Haiku). Skipped if unset.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

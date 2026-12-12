@@ -7962,8 +7962,10 @@
   // (team-piracy-graph.js, lib/piracy-graph.js). Drawn with a small force
   // layout in the browser, no library.
   var NET_STATE = { pirate: ['Pirate, still up', '#ef4444'], removed: ['Removed or blocked', '#6b7280'], suspect: ['Suspect (linked with pirates)', '#f59e0b'], cleared: ['Marked not piracy', '#94a3b8'], linked: ['Linked with one pirate', '#a8a29e'] };
-  var NET_KIND = { same: 'same pirate', forward: 'forwarded posts', link: 'links or @mentions', invite: 'invite link', bot: 'links to this bot', uploaded: 'uploaded TAAI files or a sale post here', posted: 'posted files here' };
-  var NET_TYPE = { person: 'Person', bot: 'Bot', channel: 'Channel or group' };
+  var NET_KIND = { same: 'same pirate', forward: 'forwarded posts', link: 'links or @mentions', invite: 'invite link', bot: 'links to this bot', uploaded: 'uploaded TAAI files or a sale post here', posted: 'posted files here',
+    comments: 'its comment group', admin: 'admin of this group', bio: 'linked in their bio', personal: 'their personal channel', named: 'channel named after them',
+    credited: 'credited in a caption or on a video thumbnail' };
+  var NET_TYPE = { person: 'Person', bot: 'Bot', channel: 'Channel or group', credit: 'Ripper credit' };
   function loadPiracyNetwork() {
     var n = state.piracy.net;
     n.loading = true; n.error = null;
@@ -7972,6 +7974,7 @@
     }).catch(function (err) { n.loading = false; n.loaded = true; n.error = err.message; render(); });
   }
   function netLabel(x) {
+    if (x.type === 'credit') return '"' + (x.title || x.key.slice(7)) + '"';
     if (x.type === 'person' || x.type === 'bot') return x.title || (x.username ? '@' + x.username : x.key.indexOf('u:') === 0 ? '@' + x.key.slice(2) : 'Telegram ID ' + x.tgId);
     return x.title || (x.key.indexOf('u:') === 0 ? '@' + x.key.slice(2) : x.key.indexOf('tg:') === 0 ? 'Private channel ' + x.key.slice(3) : 'Invite link');
   }
@@ -8023,19 +8026,19 @@
         '<div class="chal-stat"><b>' + counts.suspect + '</b><span>suspects</span></div>' +
         '<div class="chal-stat"><b>' + (tot.scanned || 0) + '</b><span>channels read by the scanner</span></div>' +
       '</div>' +
-      '<div class="field-hint" style="margin:10px 0;line-height:1.6;">Circles are Telegram channels, groups and invites; squares are people (kept by their permanent Telegram ID, so a rename doesn\'t hide them); diamonds are bots, often "file store" bots that hand out the videos. Lines mean one forwarded posts from the other, linked to it, or looks like the same pirate. A <b>suspect</b> is linked with known pirates but isn\'t in the log: it may not say "TAAI" anywhere. Open it and check before you report it; a link alone isn\'t proof. Click a dot for details. Drag to move, scroll or pinch to zoom.</div>' +
+      '<div class="field-hint" style="margin:10px 0;line-height:1.6;">Circles are Telegram channels, groups and invites; squares are people (kept by their permanent Telegram ID, so a rename doesn\'t hide them); diamonds are bots, often "file store" bots that hand out the videos; triangles are ripper credits ("Ripped by X", read from captions and video thumbnails), which tie copies back to the few people who rip the courses. Lines mean one forwarded posts from the other, linked to it, or looks like the same pirate. A <b>suspect</b> is linked with known pirates but isn\'t in the log: it may not say "TAAI" anywhere. Open it and check before you report it; a link alone isn\'t proof. Click a dot for details. Drag to move, scroll or pinch to zoom.</div>' +
       '<div class="chal-toolbar">' +
         '<select id="net-show">' + [['linked', 'Channels with links'], ['live', 'Only pirates still up and suspects'], ['all', 'Everything, also channels with no links']].map(function (o) { return '<option value="' + o[0] + '"' + (n.show === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
         '<button type="button" class="btn" id="net-reload">↻ Reload</button>' +
         '<span class="net-legend">' + Object.keys(NET_STATE).map(function (k) { return '<span><i style="background:' + NET_STATE[k][1] + '"></i>' + escapeHtml(NET_STATE[k][0]) + '</span>'; }).join('') +
-          '<span><i class="sq"></i>person</span><span><i class="dm"></i>bot</span>' +
+          '<span><i class="sq"></i>person</span><span><i class="dm"></i>bot</span><span><i class="tri"></i>ripper credit</span>' +
           '<span><i class="ln ln-same"></i>same pirate</span><span><i class="ln ln-uploaded"></i>uploaded</span><span><i class="ln ln-forward"></i>forwarded</span><span><i class="ln ln-link"></i>link</span></span>' +
       '</div>' +
       '<div class="net-wrap"><div class="net-box" id="net-box"></div><div class="net-info" id="net-info"><div class="field-hint">Click a dot to see the channel, why it\'s here and what it\'s linked with.</div></div></div>' +
       '<h3 style="margin:22px 0 8px;font-size:16px;">Suspects not in the log (' + suspects.length + ')</h3>' +
       (suspects.length ? '<div class="students-table-wrap"><table class="students-table sitedata-table"><thead><tr><th>Who</th><th>Type</th><th>Linked pirates</th><th>Members</th><th>Scanner</th><th></th></tr></thead><tbody>' +
         suspects.map(function (x) {
-          return '<tr><td><div class="pir-name">' + escapeHtml(netLabel(x)) + '</div>' + (x.link ? '<a href="' + escapeHtml(x.link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(String(x.link).replace('https://', '')) + '</a>' : '<span class="field-hint">no public username</span>') + '</td>' +
+          return '<tr><td><div class="pir-name">' + escapeHtml(netLabel(x)) + '</div>' + (x.link ? '<a href="' + escapeHtml(x.link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(String(x.link).replace('https://', '')) + '</a>' : '<span class="field-hint">' + (x.type === 'credit' ? 'seen in captions or on thumbnails' : 'no public username') + '</span>') + '</td>' +
             '<td>' + escapeHtml(NET_TYPE[x.type] || '') + '</td>' +
             '<td>' + x.near + (x.sharedUploader ? '<div class="field-hint">same uploader as ' + x.sharedUploader + '</div>' : '') + (x.uploads ? '<div class="field-hint">posted in ' + x.uploads + '</div>' : '') + '</td><td>' + (x.subs ? Number(x.subs).toLocaleString('en-IN') : '-') + '</td>' +
             '<td>' + (x.find ? escapeHtml({ 'new': 'In Found', confirmed: 'Confirmed', dismissed: 'Not piracy' }[x.find.status] || x.find.status) : x.type !== 'channel' ? '-' : x.read ? 'Read, score ' + (x.score || 0) : 'Not read yet') + '</td>' +
@@ -8053,6 +8056,7 @@
       (x.link ? '<a href="' + escapeHtml(x.link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(String(x.link).replace('https://', '')) + '</a>' : '') +
       '<div class="field-hint">' + escapeHtml(NET_TYPE[x.type] || '') + (x.username && x.type !== 'channel' ? ' · @' + escapeHtml(x.username) : '') +
         (x.tgId ? ' · Telegram ID ' + escapeHtml(x.tgId) + ' (stays the same if they rename)' : '') + '</div>' +
+      (x.adminOf ? '<div class="field-hint">Admin of ' + x.adminOf + ' known pirate group' + (x.adminOf === 1 ? '' : 's') + '.</div>' : '') +
       (x.sharedUploader ? '<div class="field-hint">Shares an uploader with ' + x.sharedUploader + ' known pirate channel' + (x.sharedUploader === 1 ? '' : 's') + '.</div>' : '') +
       '<div style="margin:6px 0;"><span class="net-dot" style="background:' + st[1] + '"></span> ' + escapeHtml(st[0]) + '</div>' +
       (x.runs ? '<div class="field-hint">' + escapeHtml(x.role ? x.role.charAt(0).toUpperCase() + x.role.slice(1) : 'Account') + ' of ' + escapeHtml(x.runs) + '</div>' : '') +
@@ -8085,10 +8089,11 @@
     var minX = Math.min.apply(null, xs) - 40, minY = Math.min.apply(null, ys) - 30, w = Math.max.apply(null, xs) - minX + 40, h = Math.max.apply(null, ys) - minY + 30;
     var vb = n.vb || [minX, minY, w, h];
     var rad = function (x) { return 4 + Math.min(7, Math.log10((x.subs || 0) + 1) * 2); };
-    var kindOf = function (l) { return l.kinds.same ? 'same' : l.kinds.uploaded ? 'uploaded' : l.kinds.forward ? 'forward' : l.kinds.bot ? 'bot' : l.kinds.invite ? 'invite' : l.kinds.posted ? 'posted' : 'link'; };
+    var kindOf = function (l) { return l.kinds.same ? 'same' : l.kinds.admin ? 'admin' : l.kinds.uploaded ? 'uploaded' : l.kinds.credited ? 'credited' : l.kinds.forward ? 'forward' : l.kinds.bot ? 'bot' : l.kinds.invite ? 'invite' : l.kinds.posted ? 'posted' : 'link'; };
     var shape = function (x, r) {
       var f = NET_STATE[x.state][1];
       if (x.type === 'person') return '<rect x="' + (-r).toFixed(1) + '" y="' + (-r).toFixed(1) + '" width="' + (2 * r).toFixed(1) + '" height="' + (2 * r).toFixed(1) + '" rx="1.5" fill="' + f + '"/>';
+      if (x.type === 'credit') { var t2 = (r * 1.35).toFixed(1); return '<polygon points="0,-' + t2 + ' ' + t2 + ',' + (r * 0.9).toFixed(1) + ' -' + t2 + ',' + (r * 0.9).toFixed(1) + '" fill="' + f + '"/>'; }
       if (x.type === 'bot') { var d = (r * 1.3).toFixed(1); return '<polygon points="0,-' + d + ' ' + d + ',0 0,' + d + ' -' + d + ',0" fill="' + f + '"/>'; }
       return '<circle r="' + r.toFixed(1) + '" fill="' + f + '"/>';
     };

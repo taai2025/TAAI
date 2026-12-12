@@ -16,7 +16,9 @@ const toKey = (id) => (id && id.startsWith('c:') ? 'tg:' + id.slice(2) : id);
 const linkOf = (k, username) => (username ? 'https://t.me/' + username : k.startsWith('u:') ? 'https://t.me/' + k.slice(2) : k.startsWith('tg:') ? 'https://t.me/c/' + k.slice(3) : k.startsWith('invite:') ? 'https://t.me/+' + k.slice(7) : null);
 // person | bot | channel. People are saved by permanent id (user:<id>); a bot
 // link is known by its name (every bot username ends in "bot").
-const typeOf = (k, kind) => (kind === 'bot' || /^u:\w*bot$/i.test(k) ? 'bot' : kind === 'user' || k.startsWith('user:') ? 'person' : 'channel');
+// credit:<name> is a ripper's credit ("Ripped by X") seen in captions or on
+// video thumbnails: the same credit across channels ties the copies together.
+const typeOf = (k, kind) => (k.startsWith('credit:') ? 'credit' : kind === 'bot' || /^u:\w*bot$/i.test(k) ? 'bot' : kind === 'user' || k.startsWith('user:') ? 'person' : 'channel');
 
 export function buildGraph({ nodes = [], edges = [], reports = [], candidates = [] }) {
   const alias = new Map();
@@ -81,8 +83,9 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
   } catch (e) { /* families are extra; the graph stands without them */ }
 
   // Who uploaded TAAI files (or posted files in a pirate group) where.
-  const postedIn = new Map(), uploader = new Set();
+  const postedIn = new Map(), uploader = new Set(), adminOf = new Map();
   for (const e of edges) {
+    if (e.kind === 'admin') { const u = canon(e.src); if (!adminOf.has(u)) adminOf.set(u, new Set()); adminOf.get(u).add(canon(e.dst)); continue; }
     if (e.kind !== 'uploaded' && e.kind !== 'posted') continue;
     const u = canon(e.src), c = canon(e.dst);
     if (!postedIn.has(u)) postedIn.set(u, new Set());
@@ -120,12 +123,15 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
     } else if (x.restricted) state = 'removed';
     // Suspect: 2+ pirate neighbours, or the scanner flagged it (score / find).
     // People: uploaded TAAI files or a sale post somewhere, or tied to 2+ pirates.
-    else if (near.length >= 2 || shared.size || (x.score || 0) >= 4 || (x.find && x.find.status === 'new') || (type !== 'channel' && uploader.has(x.key))) state = 'suspect';
+    // or an admin of a known pirate group.
+    else if (near.length >= 2 || shared.size || (x.score || 0) >= 4 || (x.find && x.find.status === 'new') || (type !== 'channel' && uploader.has(x.key))
+      || [...(adminOf.get(x.key) || [])].some(c => pirates.has(c))) state = 'suspect';
     else if (near.length) state = 'linked'; // one pirate links to it: often an ordinary channel
     else continue; // not tied to any pirate: noise
     out.push({
       key: x.key, title: x.title, link: x.link || linkOf(x.key, x.username), username: x.username, type, subs: x.subs, kind: x.kind, state,
       tgId: x.key.startsWith('user:') ? x.key.slice(5) : null, uploads: type !== 'channel' ? [...(postedIn.get(x.key) || [])].length : 0,
+      adminOf: [...(adminOf.get(x.key) || [])].filter(c => pirates.has(c)).length,
       sharedUploader: [...shared].length,
       inLog: x.inLog, statuses: [...x.statuses], runs: x.runs, role: x.role, first: x.first, removed: x.removed,
       score: x.score, reasons: x.reasons.slice(0, 6), find: x.find, read: !!x.read_at, near: near.length,
