@@ -26,7 +26,7 @@ export async function handler(event, context) {
     reports = await fetchAllRows(() => s.from('piracy_reports').select('link, kind, status, channel_name, role, first_reported_on, removed_on').order('link'));
   } catch (e) { return json(500, { error: e.message }); }
   try {
-    candidates = await fetchAllRows(() => s.from('piracy_candidates').select('id, link, title, status, score, subscribers').order('link'));
+    candidates = await fetchAllRows(() => s.from('piracy_candidates').select('id, link, title, status, score, subscribers, reasons').order('link'));
   } catch (e) { /* scanner tables not set up */ }
 
   try {

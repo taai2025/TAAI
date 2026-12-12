@@ -219,6 +219,16 @@ def key_of_link(link):
     return "u:" + m.group(5).lower()
 
 
+# Reasons that are evidence of TAAI content (not just links to pirates, and
+# not Learnyst file names alone: many creators sell through Learnyst).
+TAAI_EVIDENCE = ("TAAI in the channel", "Manoj Kumar in the channel", "Posts mention TAAI", "Sale or price post mentioning TAAI",
+                 "TAAI course or lesson titles", "Same file as a TAAI file", "Learnyst file names with TAAI")
+
+
+def has_taai_evidence(reasons):
+    return any(str(r).startswith(TAAI_EVIDENCE) for r in (reasons or []))
+
+
 def credits_in(text):
     """Who a caption credits: ('u', handle) or ('credit', name)."""
     out = set()
@@ -493,7 +503,7 @@ async def scan():
 
     # Network: what earlier runs saw, plus who we already know is a pirate.
     now_iso = datetime.now(timezone.utc).isoformat()
-    old_nodes = {n["key"]: n for n in db.all_rows("piracy_nodes", "key,tg_id,username,kind,restricted,score,read_at,last_seen_at")}
+    old_nodes = {n["key"]: n for n in db.all_rows("piracy_nodes", "key,tg_id,username,kind,restricted,score,reasons,read_at,last_seen_at")}
     alias = {"tg:" + n["tg_id"]: k for k, n in old_nodes.items()
              if n.get("tg_id") and not k.startswith("user:") and k != "tg:" + n["tg_id"]}
     # A person's @handle points at their permanent id once we know it.
@@ -512,8 +522,10 @@ async def scan():
             pirates.add(canon(k))
         elif k and row.get("status") == "dismissed":
             cleared.add(canon(k))
+    # Earlier high scorers count only with TAAI evidence: links alone spread
+    # into other brands' piracy (the first network run, 2026-12-12).
     for k, n in old_nodes.items():
-        if (n.get("score") or 0) >= MIN_SCORE and not n.get("restricted"):
+        if (n.get("score") or 0) >= MIN_SCORE and not n.get("restricted") and has_taai_evidence(n.get("reasons")):
             pirates.add(k)
     own = {"u:" + u for u in OWN_USERNAMES}
     pirates -= own | cleared
@@ -800,7 +812,7 @@ async def scan():
                     blob = (m.message or "") + " " + ((m.file.name if m.file and m.file.name else "") or "")
                     hits = course_hits(blob)
                     fsize = (m.file.size or 0) if m.file else 0
-                    taai_post = (mentions_taai(blob) or mentions_manoj(blob) or "lyst" in blob.lower() or (hits and (score > 0 or len(hits) > 1))
+                    taai_post = (mentions_taai(blob) or mentions_manoj(blob) or ("lyst" in blob.lower() and score > 0) or (hits and (score > 0 or len(hits) > 1))
                                  or (fsize >= FP_MIN_BYTES and fsize in fps))
                     # A TAAI file, or a sale post: not someone merely talking about TAAI.
                     sells = re.search(r"(₹|rs\.?|inr)\s?\d|\bfee\b|\bprice\b|\bdm\b|25k", m.message or "", re.I)
@@ -827,7 +839,7 @@ async def scan():
                 blob = text + " " + fname
                 taai = mentions_taai(blob) or mentions_manoj(blob)
                 hits = course_hits(blob)
-                lyst = "lyst" in fname.lower()
+                lyst = "lyst" in fname.lower() and (score > 0 or taai or bool(hits))  # Learnyst + TAAI context
                 size = (m.file.size or 0) if m.file else 0
                 fp = fps.get(size) if size >= FP_MIN_BYTES else None
                 if fp is not None:
@@ -858,7 +870,7 @@ async def scan():
                         except Exception:
                             pass
                 if lyst:
-                    reasons.append("Learnyst file names (lyst…)")
+                    reasons.append("Learnyst file names with TAAI (lyst…)")
                 if taai:
                     reasons.append("Posts mention TAAI")
 
@@ -872,6 +884,8 @@ async def scan():
                 score += min(6, 2 * len(hit_courses)); reasons.append("TAAI course or lesson titles: " + ", ".join(sorted(hit_courses)[:4]))
             if any(r.startswith("Sale") for r in reasons):
                 score += 2
+            # Everything above is evidence of TAAI content; below, only links.
+            taai_score = score
             if depth > 0:
                 score += 1
             # Pirate neighbours: linked (either way) with channels we know are
@@ -890,12 +904,12 @@ async def scan():
                 shown = ", ".join(("@" + x[2:]) if x.startswith("u:") else x for x in shared[:4])
                 reasons.append(f"Same uploader as known pirate channel{'s' if len(shared) > 1 else ''}: {shown}")
             note_node(me, tg_id=str(ch.id), username=uname, title=title, kind="channel" if ch.broadcast else "group",
-                      subscribers=subs, restricted=False, score=score, reasons=list(dict.fromkeys(reasons))[:8], read_at=now_iso)
+                      subscribers=subs, restricted=False, score=taai_score, reasons=list(dict.fromkeys(reasons))[:8], read_at=now_iso)
 
             # Admins of suspect groups, and who they are (bio links, personal
             # channel, channels named after them). Broadcast channels hide their
             # admins; their comment group (read next) usually has the same ones.
-            suspect = score >= MIN_SCORE or me in pirates or hub
+            suspect = taai_score > 0 or me in pirates or hub
             people = []
             if suspect and getattr(ch, "megagroup", False) and admin_groups < MAX_ADMIN_GROUPS:
                 admin_groups += 1
@@ -947,7 +961,8 @@ async def scan():
                 except Exception as e:
                     print("person lookup failed:", type(e).__name__)
 
-            if score >= MIN_SCORE and me not in cleared:
+            # A find needs TAAI evidence; links to pirates only add to its score.
+            if taai_score > 0 and score >= MIN_SCORE and me not in cleared:
                 pirates.add(me)
                 reasons = list(dict.fromkeys(reasons))
                 found[link] = {

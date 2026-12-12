@@ -7961,7 +7961,7 @@
   // Network (2026-12-12): who forwards from, links to or looks like whom
   // (team-piracy-graph.js, lib/piracy-graph.js). Drawn with a small force
   // layout in the browser, no library.
-  var NET_STATE = { pirate: ['Pirate, still up', '#ef4444'], removed: ['Removed or blocked', '#6b7280'], suspect: ['Suspect (linked with pirates)', '#f59e0b'], cleared: ['Marked not piracy', '#94a3b8'], linked: ['Linked with one pirate', '#a8a29e'] };
+  var NET_STATE = { pirate: ['Pirate, still up', '#ef4444'], removed: ['Removed or blocked', '#6b7280'], suspect: ['Suspect (linked with pirates)', '#f59e0b'], cleared: ['Marked not piracy', '#94a3b8'], network: ['Same operators, other brands', '#78716c'], linked: ['Linked with one pirate', '#a8a29e'] };
   var NET_KIND = { same: 'same pirate', forward: 'forwarded posts', link: 'links or @mentions', invite: 'invite link', bot: 'links to this bot', uploaded: 'uploaded TAAI files or a sale post here', posted: 'posted files here',
     comments: 'its comment group', admin: 'admin of this group', bio: 'linked in their bio', personal: 'their personal channel', named: 'channel named after them',
     credited: 'credited in a caption or on a video thumbnail' };
@@ -8015,7 +8015,7 @@
     if (n.error) return '<div class="msg error">' + escapeHtml(n.error) + '</div>';
     var g = n.graph, tot = g.totals || {};
     var byKey = {}; g.nodes.forEach(function (x) { byKey[x.key] = x; });
-    var counts = { pirate: 0, removed: 0, suspect: 0, cleared: 0, linked: 0 };
+    var counts = { pirate: 0, removed: 0, suspect: 0, cleared: 0, linked: 0, network: 0 };
     g.nodes.forEach(function (x) { counts[x.state]++; });
     var suspects = g.suspects.map(function (k) { return byKey[k]; }).filter(Boolean);
     return (
@@ -8024,9 +8024,10 @@
         '<div class="chal-stat"><b>' + counts.pirate + '</b><span>pirates still up</span></div>' +
         '<div class="chal-stat"><b>' + counts.removed + '</b><span>removed or blocked</span></div>' +
         '<div class="chal-stat"><b>' + counts.suspect + '</b><span>suspects</span></div>' +
+        '<div class="chal-stat"><b>' + counts.network + '</b><span>same operators, other brands</span></div>' +
         '<div class="chal-stat"><b>' + (tot.scanned || 0) + '</b><span>channels read by the scanner</span></div>' +
       '</div>' +
-      '<div class="field-hint" style="margin:10px 0;line-height:1.6;">Circles are Telegram channels, groups and invites; squares are people (kept by their permanent Telegram ID, so a rename doesn\'t hide them); diamonds are bots, often "file store" bots that hand out the videos; triangles are ripper credits ("Ripped by X", read from captions and video thumbnails), which tie copies back to the few people who rip the courses. Lines mean one forwarded posts from the other, linked to it, or looks like the same pirate. A <b>suspect</b> is linked with known pirates but isn\'t in the log: it may not say "TAAI" anywhere. Open it and check before you report it; a link alone isn\'t proof. Click a dot for details. Drag to move, scroll or pinch to zoom.</div>' +
+      '<div class="field-hint" style="margin:10px 0;line-height:1.6;">Circles are Telegram channels, groups and invites; squares are people (kept by their permanent Telegram ID, so a rename doesn\'t hide them); diamonds are bots, often "file store" bots that hand out the videos; triangles are ripper credits ("Ripped by X", read from captions and video thumbnails), which tie copies back to the few people who rip the courses. Lines mean one forwarded posts from the other, linked to it, or looks like the same pirate. A <b>suspect</b> isn\'t in the log yet but has TAAI content (by name, posts or a known TAAI file even when renamed), shares an uploader with a pirate, looks like a comeback of one, or (for people, bots and credits) is tied to pirates. <b>Same operators, other brands</b> are channels the same pirates run for other companies\' courses, with no TAAI content seen yet. Open and check before you report anything; a link alone isn\'t proof. Click a dot for details. Drag to move, scroll or pinch to zoom.</div>' +
       '<div class="chal-toolbar">' +
         '<select id="net-show">' + [['linked', 'Channels with links'], ['live', 'Only pirates still up and suspects'], ['all', 'Everything, also channels with no links']].map(function (o) { return '<option value="' + o[0] + '"' + (n.show === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
         '<button type="button" class="btn" id="net-reload">↻ Reload</button>' +

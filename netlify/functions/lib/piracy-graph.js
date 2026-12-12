@@ -10,6 +10,11 @@ import { identityOf, buildFamilies } from './piracy-reupload.js';
 // OWN_USERNAMES in piracy-scanner/scanner.py.
 export const OWN_KEYS = new Set(['u:manojgateda', 'u:manoj_gate_dsai']);
 const MAX_NODES = 400;
+// Reasons that are evidence of TAAI content. Keep in step with TAAI_EVIDENCE
+// in piracy-scanner/scanner.py. Links alone spread into other brands' piracy.
+const TAAI_EVIDENCE = ['TAAI in the channel', 'Manoj Kumar in the channel', 'Posts mention TAAI', 'Sale or price post mentioning TAAI',
+  'TAAI course or lesson titles', 'Same file as a TAAI file', 'Learnyst file names with TAAI'];
+const hasTaai = (reasons) => (reasons || []).some(r => TAAI_EVIDENCE.some(t => String(r).startsWith(t)));
 
 // Log identities use c:<id> for t.me/c/<id>; the scanner uses tg:<id> (same id).
 const toKey = (id) => (id && id.startsWith('c:') ? 'tg:' + id.slice(2) : id);
@@ -55,7 +60,7 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
     const k = canon(toKey(identityOf(c.link)));
     if (!k) continue;
     const x = get(k);
-    x.find = { id: c.id, status: c.status, score: c.score };
+    x.find = { id: c.id, status: c.status, score: c.score, reasons: c.reasons || [] };
     x.title = x.title || c.title;
     x.link = x.link || c.link;
     if (x.subs == null) x.subs = c.subscribers;
@@ -105,13 +110,16 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
   // neighbours (as the scanner does), but are drawn as suspects until reviewed.
   const cleared = (x) => !!(x.find && x.find.status === 'dismissed');
   const confirmed = (x) => !OWN_KEYS.has(x.key) && !cleared(x) && (x.inLog || (x.find && x.find.status === 'confirmed'));
-  const pirates = new Set([...all.values()].filter(x => confirmed(x) || (!OWN_KEYS.has(x.key) && !cleared(x) && (x.score || 0) >= 4 && !x.restricted)).map(x => x.key));
+  const taai = (x) => hasTaai(x.reasons) && (x.score || 0) >= 4;
+  const pirates = new Set([...all.values()].filter(x => confirmed(x) || (!OWN_KEYS.has(x.key) && !cleared(x) && taai(x) && !x.restricted)).map(x => x.key));
 
   const out = [];
   for (const x of all.values()) {
     if (OWN_KEYS.has(x.key)) continue;
     const near = [...(nb.get(x.key) || [])].filter(k => pirates.has(k) && k !== x.key);
     const type = typeOf(x.key, x.kind);
+    // Looks like a comeback of a known pirate (re-upload families).
+    const comeback = [...pairs.values()].some(p => p.kinds.same && (p.a === x.key ? pirates.has(p.b) : p.b === x.key && pirates.has(p.a)));
     // A channel that shares an uploader with a known pirate channel.
     const shared = new Set();
     if (type === 'channel') for (const chans of postedIn.values()) if (chans.has(x.key)) chans.forEach(c => { if (c !== x.key && pirates.has(c)) shared.add(c); });
@@ -124,8 +132,13 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
     // Suspect: 2+ pirate neighbours, or the scanner flagged it (score / find).
     // People: uploaded TAAI files or a sale post somewhere, or tied to 2+ pirates.
     // or an admin of a known pirate group.
-    else if (near.length >= 2 || shared.size || (x.score || 0) >= 4 || (x.find && x.find.status === 'new') || (type !== 'channel' && uploader.has(x.key))
-      || [...(adminOf.get(x.key) || [])].some(c => pirates.has(c))) state = 'suspect';
+    // Channels need TAAI evidence (or a shared uploader); people, bots and
+    // credits are suspects through their ties to pirates.
+    else if ((type === 'channel' && (taai(x) || shared.size || comeback || (x.find && x.find.status === 'new' && hasTaai(x.find.reasons))))
+      || (type !== 'channel' && (near.length >= 2 || uploader.has(x.key) || [...(adminOf.get(x.key) || [])].some(c => pirates.has(c))))) state = 'suspect';
+    // Tied to 2+ TAAI pirates but no TAAI content seen: the same operators'
+    // other brands' piracy (PW, Scaler...). Kept visible, not a suspect.
+    else if (type === 'channel' && near.length >= 2) state = 'network';
     else if (near.length) state = 'linked'; // one pirate links to it: often an ordinary channel
     else continue; // not tied to any pirate: noise
     out.push({
@@ -138,7 +151,7 @@ export function buildGraph({ nodes = [], edges = [], reports = [], candidates = 
     });
   }
   // Too many to draw: keep every pirate and the most-linked suspects.
-  const rank = { pirate: 0, suspect: 1, removed: 2, cleared: 3, linked: 4 };
+  const rank = { pirate: 0, suspect: 1, network: 2, removed: 3, cleared: 4, linked: 5 };
   out.sort((a, b) => rank[a.state] - rank[b.state] || b.near - a.near || (b.subs || 0) - (a.subs || 0));
   const kept = out.slice(0, MAX_NODES);
   const keep = new Set(kept.map(n => n.key));
