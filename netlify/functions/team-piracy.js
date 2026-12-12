@@ -3,6 +3,7 @@
 //          families: channels that look like the same pirate (lib/piracy-reupload.js),
 //          famOf: { <link>: index into families } for every log row and find.
 // PATCH  /api/team-piracy {id, candidate:true, status} -> review a scanner find
+// PATCH  /api/team-piracy {cloud:true, url, status} -> cloud link: new | reported | removed | ignored
 // POST   /api/team-piracy {action:'add', notice_label, reported_on, items:[...]}
 //          items: { link, kind, scope, channel_name, subscribers, role }
 //          Adds or updates one log row per link (a link reported again keeps
@@ -63,6 +64,19 @@ export async function handler(event, context) {
       if (!gErr) { ingested = g || []; ingestReady = true; }
     } catch (e) { /* table not added yet */ }
     const ingest = { key: piracyIngestKey(process.env.SUPABASE_SERVICE_KEY), ready: ingestReady, recent: ingested };
+    // Saved posts (evidence the scanner kept) and cloud links (2026-12-12).
+    // Admin-only and opened by hand: text clipped to keep the answer small.
+    let captures = [], clouds = [], cloudsReady = false;
+    try {
+      const { data: cp, error: cpErr } = await supabase.from('piracy_captures')
+        .select('post_link, channel_link, posted_at, captured_at, text, file_name, file_size, sender_username, sender_id, record_sha256, screenshot_path')
+        .order('captured_at', { ascending: false }).limit(1500);
+      if (!cpErr) captures = (cp || []).map(c => Object.assign(c, { text: (c.text || '').slice(0, 280) }));
+    } catch (e) { /* table not added yet */ }
+    try {
+      const { data: cl, error: clErr } = await supabase.from('piracy_cloud_links').select('*').order('first_seen_at', { ascending: false }).limit(1000);
+      if (!clErr) { clouds = cl || []; cloudsReady = true; }
+    } catch (e) { /* table not added yet */ }
     if (error) return json(200, { rows: [], signature, terms, candidates, candidatesReady, runs, ingest, error: error.message });
     // Re-upload families: pure computation on what was just read (about 10 ms
     // for 240 log rows), so it can't break the tab: on any error, none.
@@ -76,7 +90,7 @@ export async function handler(event, context) {
         if (i !== undefined) famOf[x.link] = i;
       }
     } catch (e) { families = []; famOf = {}; }
-    return json(200, { rows: data || [], signature, terms, candidates, candidatesReady, runs, ingest, families, famOf });
+    return json(200, { rows: data || [], signature, terms, candidates, candidatesReady, runs, ingest, families, famOf, captures, clouds, cloudsReady });
   }
 
   let body;
@@ -106,6 +120,16 @@ export async function handler(event, context) {
 
   // Scanner finds: mark reviewed ('confirmed' once turned into a notice,
   // 'dismissed' when it isn't piracy, 'new' to undo).
+  if (event.httpMethod === 'PATCH' && body.cloud) {
+    if (!body.url || !['new', 'reported', 'removed', 'ignored'].includes(body.status)) return json(400, { error: 'url and a valid status required' });
+    const { data: before } = await supabase.from('piracy_cloud_links').select('status').eq('url', body.url).maybeSingle();
+    const { error } = await supabase.from('piracy_cloud_links')
+      .update({ status: body.status, reviewed_at: body.status === 'new' ? null : new Date().toISOString() }).eq('url', body.url);
+    if (error) return json(500, { error: error.message });
+    await piracyAudit(supabase, actorOf(auth), 'cloud_link_reviewed', body.url, { from: before ? before.status : null, to: body.status });
+    return json(200, { ok: true });
+  }
+
   if (event.httpMethod === 'PATCH' && body.candidate) {
     if (!body.id || !['new', 'confirmed', 'dismissed'].includes(body.status)) return json(400, { error: 'id and a valid status required' });
     const { data: before } = await supabase.from('piracy_candidates').select('*').eq('id', body.id).maybeSingle();

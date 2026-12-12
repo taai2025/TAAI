@@ -1820,3 +1820,47 @@ CREATE TABLE IF NOT EXISTS piracy_fingerprints (
 );
 ALTER TABLE piracy_fingerprints ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_fingerprints TO service_role;
+
+-- Piracy evidence captures (2026-12-12). The scanner saves the TAAI posts of
+-- every channel with TAAI content as they are when first seen (never
+-- overwritten), with a SHA-256 of each record; scripts/capture-piracy-
+-- evidence.mjs screenshots the public ones into the Evidence folder.
+CREATE TABLE IF NOT EXISTS piracy_captures (
+  post_link        TEXT PRIMARY KEY,
+  channel_key      TEXT,
+  channel_link     TEXT,
+  channel_title    TEXT,
+  posted_at        TIMESTAMPTZ,
+  captured_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  text             TEXT,
+  file_name        TEXT,
+  file_size        BIGINT,
+  duration_s       INTEGER,
+  views            INTEGER,
+  forwards         INTEGER,
+  sender_id        TEXT,
+  sender_username  TEXT,
+  fwd_from         TEXT,
+  record_sha256    TEXT,
+  screenshot_path  TEXT                -- evidence file path, or 'gone' / 'private'
+);
+CREATE INDEX IF NOT EXISTS piracy_captures_channel ON piracy_captures (channel_link);
+ALTER TABLE piracy_captures ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_captures TO service_role;
+
+-- Cloud links (Google Drive, Mega, TeraBox...) seen in pirate posts, to report
+-- to those services too. /team > Piracy > Found > Cloud links.
+CREATE TABLE IF NOT EXISTS piracy_cloud_links (
+  url            TEXT PRIMARY KEY,
+  host           TEXT,
+  channel_link   TEXT,
+  channel_title  TEXT,
+  post_link      TEXT,
+  snippet        TEXT,
+  status         TEXT NOT NULL DEFAULT 'new',   -- new | reported | removed | ignored
+  first_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  reviewed_at    TIMESTAMPTZ
+);
+ALTER TABLE piracy_cloud_links ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_cloud_links TO service_role;

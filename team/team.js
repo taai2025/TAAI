@@ -7251,6 +7251,9 @@
       p.runs = data.runs || [];
       p.ingest = data.ingest || null;
       p.families = data.families || [];
+      p.captures = data.captures || [];
+      p.clouds = data.clouds || [];
+      p.cloudsReady = !!data.cloudsReady;
       p.famOf = data.famOf || {};
       p.error = data.error || null;
       p.loaded = true; p.loading = false;
@@ -8530,6 +8533,18 @@
     document.querySelectorAll('.js-pir-ev').forEach(function (b) {
       b.addEventListener('click', function () { p.sub = 'evidence'; p.ev.q = b.getAttribute('data-link'); p.msg = null; render(); window.scrollTo(0, 0); });
     });
+    var cf = document.getElementById('pir-cloud-filter');
+    if (cf) cf.addEventListener('change', function () { p.cloudFilter = cf.value; render(); });
+    document.querySelectorAll('.js-pir-cloud').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var url = b.getAttribute('data-url'), st = b.getAttribute('data-status');
+        b.disabled = true;
+        api('/team-piracy', { method: 'PATCH', body: JSON.stringify({ cloud: true, url: url, status: st }) }).then(function () {
+          (p.clouds || []).forEach(function (c) { if (c.url === url) c.status = st; });
+          render();
+        }).catch(function (err) { b.disabled = false; alert(err.message); });
+      });
+    });
     document.querySelectorAll('.js-pir-fam').forEach(function (b) {
       b.addEventListener('click', function () {
         var i = Number(b.getAttribute('data-fam'));
@@ -8621,6 +8636,54 @@
     'Linear Algebra -GATE DA', 'Probability -GATE DA', 'Statistics - GATE DA', 'Calculus and Optimization -GATE DA',
     'GATE DA Maths Practice Quizzes', 'TAAI Full Length Tests', 'Say Hi to ML'];
 
+  // Posts the scanner saved as evidence for a channel (piracy_captures).
+  function pirSavedPosts(link) {
+    var p = state.piracy, k = pirKey(link);
+    var list = (p.captures || []).filter(function (c) { return pirKey(c.channel_link) === k; });
+    if (!list.length) return '';
+    var shot = list.filter(function (c) { return c.screenshot_path && /\.png$/.test(c.screenshot_path); }).length;
+    return '<details class="pir-saved"><summary>🗂 ' + list.length + ' post' + (list.length === 1 ? '' : 's') + ' saved as evidence' + (shot ? ' (' + shot + ' screenshotted, in Evidence)' : '') + '</summary><ul>' +
+      list.map(function (c) {
+        return '<li><a href="' + escapeHtml(c.post_link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(c.post_link.replace('https://t.me/', '')) + '</a>' +
+          (c.posted_at ? ' · posted ' + escapeHtml(fmtIstDateTime(c.posted_at)) : '') +
+          (c.file_name ? '<div class="field-hint">' + escapeHtml(c.file_name) + (c.file_size ? ' (' + Number(c.file_size).toLocaleString('en-IN') + ' bytes)' : '') + '</div>' : '') +
+          (c.sender_username || c.sender_id ? '<div class="field-hint">Posted by ' + escapeHtml(c.sender_username ? '@' + c.sender_username : 'Telegram ID ' + c.sender_id) + '</div>' : '') +
+          (c.text ? '<div class="field-hint">' + escapeHtml(c.text.slice(0, 200)) + '</div>' : '') +
+          '<div class="field-hint">Saved ' + escapeHtml(fmtIstDateTime(c.captured_at)) + ' · SHA-256 ' + escapeHtml(String(c.record_sha256 || '').slice(0, 16)) + '…' +
+            (c.screenshot_path === 'gone' ? ' · deleted before the screenshot' : c.screenshot_path === 'private' ? ' · private post, record only' : '') + '</div></li>';
+      }).join('') + '</ul></details>';
+  }
+  // Where to report each kind of cloud link.
+  // Google's form is the one for Drive and Docs links; other services have
+  // their own copyright / DMCA pages (open the service's site footer).
+  var CLOUD_REPORT = { 'drive.google.com': 'https://support.google.com/legal/answer/3110420', 'docs.google.com': 'https://support.google.com/legal/answer/3110420' };
+  function cloudReportUrl(host) { return CLOUD_REPORT[host] || null; }
+  function renderPirClouds() {
+    var p = state.piracy;
+    if (!p.cloudsReady) return '';
+    var f = p.cloudFilter || 'new';
+    var counts = { 'new': 0, reported: 0, removed: 0, ignored: 0 };
+    (p.clouds || []).forEach(function (c) { counts[c.status] = (counts[c.status] || 0) + 1; });
+    var list = (p.clouds || []).filter(function (c) { return c.status === f; });
+    return '<h3 style="margin:26px 0 6px;font-size:16px;">Cloud links (' + (p.clouds || []).length + ')</h3>' +
+      '<div class="field-hint" style="margin-bottom:8px;">Google Drive, Mega, TeraBox and similar links found in pirate posts. Each one can be reported to that service as well as to Telegram (Google Drive: the Report form button; others: the copyright or DMCA page linked in the service\'s site footer). Open it first: it may be dead or not TAAI\'s.</div>' +
+      '<div class="chal-toolbar"><select id="pir-cloud-filter">' + [['new', 'New'], ['reported', 'Reported'], ['removed', 'Removed'], ['ignored', 'Not ours / dead']].map(function (o) {
+        return '<option value="' + o[0] + '"' + (f === o[0] ? ' selected' : '') + '>' + o[1] + ' (' + (counts[o[0]] || 0) + ')</option>';
+      }).join('') + '</select></div>' +
+      (list.length ? '<div class="students-table-wrap"><table class="students-table sitedata-table"><thead><tr><th>Link</th><th>Found in</th><th>First seen</th><th></th></tr></thead><tbody>' +
+        list.map(function (c) {
+          var rep2 = cloudReportUrl(c.host);
+          return '<tr><td class="pir-link-cell"><div class="pir-name">' + escapeHtml(c.host) + '</div><a href="' + escapeHtml(c.url) + '" target="_blank" rel="noopener noreferrer nofollow">' + escapeHtml(c.url.replace(/^https?:\/\//, '').slice(0, 70)) + '</a>' +
+              (c.snippet ? '<div class="field-hint">' + escapeHtml(c.snippet.slice(0, 140)) + '</div>' : '') + '</td>' +
+            '<td>' + escapeHtml(c.channel_title || '') + '<div class="field-hint"><a href="' + escapeHtml(c.post_link || c.channel_link) + '" target="_blank" rel="noopener noreferrer">post</a></div></td>' +
+            '<td>' + escapeHtml(fmtIstDateTime(c.first_seen_at)) + '</td>' +
+            '<td class="pir-actions">' + (rep2 ? '<a class="btn btn-small" href="' + rep2 + '" target="_blank" rel="noopener noreferrer">Report form</a>' : '') +
+              [['reported', 'Reported'], ['removed', 'Removed'], ['ignored', 'Not ours'], ['new', 'Back to new']].filter(function (o) { return o[0] !== c.status; }).map(function (o) {
+                return '<button type="button" class="btn btn-small js-pir-cloud" data-url="' + escapeHtml(c.url) + '" data-status="' + o[0] + '">' + o[1] + '</button>';
+              }).join('') + '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '<div class="field-hint">None.</div>');
+  }
+
   function renderPiracyFound() {
     var p = state.piracy;
     if (!p.candidatesReady) {
@@ -8660,6 +8723,7 @@
         (samples.length ? '<div class="field-hint">Posts: ' + samples.map(function (l) { return '<a href="' + escapeHtml(l) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(l.replace(/^https:\/\/t\.me\//, '')) + '</a>'; }).join(' · ') + '</div>' : '') +
         (files.length ? '<div class="field-hint">Files: ' + files.map(escapeHtml).join(' · ') + '</div>' : '') +
         (c.found_via ? '<div class="field-hint">How it was found: ' + escapeHtml(c.found_via) + '</div>' : '') +
+        pirSavedPosts(c.link) +
         '<div class="pir-found-actions">' +
           (c.status === 'new'
             ? '<button class="btn btn-primary btn-small js-pir-found-draft" data-id="' + escapeHtml(c.id) + '">It\'s piracy: draft a notice</button>' +
@@ -8678,6 +8742,7 @@
       '</div>' +
       '<div class="field-hint" style="margin:0 0 12px;">Found by the Telegram scanner. Open each link and check it really is TAAI content before drafting a notice: the scanner only matches names, words and file names.</div>' +
       cards +
+      renderPirClouds() +
       renderPiracyTermStats() +
       '<details class="pir-sig" style="margin-top:18px;"><summary>Search terms</summary>' +
         '<textarea id="pir-terms-text" rows="10" placeholder="' + escapeHtml(PIR_SCANNER_DEFAULT_TERMS.join('\n')) + '">' + escapeHtml(p.terms || '') + '</textarea>' +

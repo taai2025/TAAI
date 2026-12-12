@@ -21,6 +21,12 @@ How it finds things
      TAAI files in a group, who posts files in a known pirate group, whose
      posts get forwarded, and @handles mentioned in pirate posts (bots by
      their name: every bot username ends in "bot").
+  6. Evidence (2026-12-12): the TAAI posts of every find are saved as they
+     are now (text, file name, exact size, date, views, who posted, forwarded
+     from) to piracy_captures with a SHA-256 of each record, before a pirate can
+     delete them; scripts/capture-piracy-evidence.mjs then screenshots the
+     public ones into the Evidence folder. Cloud links (Google Drive, Mega,
+     TeraBox...) in pirate posts go to piracy_cloud_links for reporting.
   5. Behind the channels (2026-12-12): a channel's comment group is read too;
      the admins of suspect groups are saved, and each admin or TAAI uploader
      is looked up once: links in their bio, their personal channel, channels
@@ -42,6 +48,7 @@ never complains.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import random
@@ -229,6 +236,19 @@ def has_taai_evidence(reasons):
     return any(str(r).startswith(TAAI_EVIDENCE) for r in (reasons or []))
 
 
+CLOUD_RE = re.compile(r"https?://(?:www\.)?((?:drive|docs)\.google\.com|mega\.nz|mega\.co\.nz|(?:[\w-]+\.)?\w*terabox\w*\.com|terasharelink\.com|"
+                      r"1024tera\.com|(?:[\w-]+\.)?mediafire\.com|(?:www\.)?dropbox\.com|onedrive\.live\.com|1drv\.ms|gofile\.io|pixeldrain\.com|"
+                      r"(?:[\w-]+\.)?diskwala\.com|(?:[\w-]+\.)?streamtape\.com|(?:[\w-]+\.)?doodstream\.com)/[^\s<>\"')\]]+", re.I)
+
+
+def cloud_links_in(message):
+    text = message.message or ""
+    for ent in message.entities or []:
+        if isinstance(ent, types.MessageEntityTextUrl):
+            text += " " + ent.url
+    return {(m.group(0).rstrip(".,;"), m.group(1).lower()) for m in CLOUD_RE.finditer(text)}
+
+
 def credits_in(text):
     """Who a caption credits: ('u', handle) or ('credit', name)."""
     out = set()
@@ -347,6 +367,21 @@ class Supabase:
                 upsert("piracy_edges", list(edges.values()), "src,dst,kind")
         except Exception as e:
             print("network not saved:", type(e).__name__)
+
+    def save_rows(self, table, rows, conflict, keep_first=False):
+        """Upsert in chunks; keep_first keeps the row already there (evidence as first seen)."""
+        if not rows:
+            return
+        pref = "resolution=ignore-duplicates,return=minimal" if keep_first else "resolution=merge-duplicates,return=minimal"
+        try:
+            for i in range(0, len(rows), 200):
+                r = self.http.post("/" + table, params={"on_conflict": conflict}, content=json.dumps(rows[i:i + 200], default=str),
+                                   headers={"Prefer": pref})
+                if r.status_code >= 300:
+                    print(f"{table} not saved ({r.status_code}): run its SQL in supabase/schema.sql")
+                    return
+        except Exception as e:
+            print(f"{table} not saved:", type(e).__name__)
 
     def fingerprints(self):
         """Exact sizes (bytes) of files known to be TAAI's; {} if the table is missing."""
@@ -544,6 +579,8 @@ async def scan():
     for e in old_edges:
         link_up(canon(e["src"]), canon(e["dst"]), e["kind"])
     thumbs = []               # (message, channel key, post link) to read credits from
+    captures = {}             # post link -> saved post (evidence)
+    clouds = {}               # cloud link -> row
     admin_groups = 0
     people_done = set()
     people_lookups = 0
@@ -833,6 +870,7 @@ async def scan():
                         note_edge(me, "tg:" + str(fid.channel_id), "forward", sample)
             trail = set()
             hit_courses = set()
+            sample_msgs = []
             for m in uniq.values():
                 text = m.message or ""
                 fname = (m.file.name if m.file and m.file.name else "") or ""
@@ -854,6 +892,7 @@ async def scan():
                 if taai or lyst or fp is not None or (hits and (score > 0 or len(hits) > 1)):
                     if len(samples) < 6:
                         samples.append(f"{link}/{m.id}")
+                        sample_msgs.append(m)
                     if fname and len(files) < 6:
                         files.append(fname)
                     hit_courses.update(hits)
@@ -961,6 +1000,32 @@ async def scan():
                 except Exception as e:
                     print("person lookup failed:", type(e).__name__)
 
+            # Evidence: the TAAI posts of a channel with TAAI content, saved as
+            # they are now; cloud links from its posts (all of them when the
+            # channel has TAAI content, else only the TAAI posts).
+            if taai_score > 0 and me not in cleared:
+                for m in sample_msgs:
+                    post = f"{link}/{m.id}"
+                    snd = getattr(m, "sender", None)
+                    fwd = getattr(getattr(m, "forward", None), "chat", None) or getattr(getattr(m, "forward", None), "sender", None)
+                    rec = {
+                        "post_link": post, "channel_key": me, "channel_link": link, "channel_title": title,
+                        "posted_at": m.date.isoformat() if m.date else None, "text": (m.message or "")[:4000],
+                        "file_name": (m.file.name if m.file else None), "file_size": (m.file.size if m.file else None),
+                        "duration_s": int(getattr(m.file, "duration", 0) or 0) if m.file else None,
+                        "views": getattr(m, "views", None), "forwards": getattr(m, "forwards", None),
+                        "sender_id": str(m.sender_id) if isinstance(getattr(m, "from_id", None), types.PeerUser) else None,
+                        "sender_username": getattr(snd, "username", None) if isinstance(snd, types.User) else None,
+                        "fwd_from": (getattr(fwd, "username", None) or getattr(fwd, "title", None) or getattr(fwd, "first_name", None)) if fwd else None,
+                    }
+                    rec["record_sha256"] = hashlib.sha256(json.dumps(rec, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+                    captures.setdefault(post, rec)
+            cloud_src = uniq.values() if (taai_score > 0 or me in pirates) and me not in cleared else sample_msgs
+            for m in cloud_src:
+                for url, host in cloud_links_in(m):
+                    clouds.setdefault(url, {"url": url[:500], "host": host, "channel_link": link, "channel_title": title,
+                                            "post_link": f"{link}/{m.id}", "snippet": (m.message or "")[:300], "last_seen_at": now_iso})
+
             # A find needs TAAI evidence; links to pirates only add to its score.
             if taai_score > 0 and score >= MIN_SCORE and me not in cleared:
                 pirates.add(me)
@@ -1011,6 +1076,8 @@ async def scan():
         db.save(list(found.values()))
         db.save_graph(nodes, edges)
         db.save_fingerprints(list(new_fps.values()))
+        db.save_rows("piracy_captures", list(captures.values()), "post_link", keep_first=True)
+        db.save_rows("piracy_cloud_links", list(clouds.values()), "url")
         for row in found.values():
             for t in row.get("matched_terms") or []:
                 if t in term_stats:
@@ -1021,7 +1088,8 @@ async def scan():
         })
         await client.disconnect()
     print(f"done in {int(time.time() - started)}s: {len(found)} candidates, {resolves} lookups, {post_searches} post searches, "
-          f"network +{len(nodes)} channels / {len(edges)} links saved, {deep_reads} read deeply, {len(new_fps)} new fingerprints")
+          f"network +{len(nodes)} channels / {len(edges)} links saved, {deep_reads} read deeply, {len(new_fps)} new fingerprints, "
+          f"{len(captures)} posts saved as evidence, {len(clouds)} cloud links")
 
 
 if __name__ == "__main__":
