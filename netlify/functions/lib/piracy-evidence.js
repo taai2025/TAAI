@@ -21,12 +21,14 @@ export const EVIDENCE_PREVIEW_MAX = 5 * 1024 * 1024; // Netlify answers are capp
 function previewKey() {
   return crypto.createHmac('sha256', 'piracy-evidence-file:' + (process.env.SUPABASE_SERVICE_KEY || '')).update('v1').digest();
 }
-export function evidenceFileSig(id, exp, dl) {
-  return crypto.createHmac('sha256', previewKey()).update(id + '|' + exp + '|' + (dl ? 1 : 0)).digest('hex').slice(0, 40);
+// `who` (2026-12-12): the /team login the link was made for, signed into the
+// link so the custody log names who opened or downloaded each file.
+export function evidenceFileSig(id, exp, dl, who) {
+  return crypto.createHmac('sha256', previewKey()).update(id + '|' + exp + '|' + (dl ? 1 : 0) + (who ? '|' + who : '')).digest('hex').slice(0, 40);
 }
-export function evidenceFileUrl(id, seconds, dl, name) {
+export function evidenceFileUrl(id, seconds, dl, name, who) {
   const exp = Math.floor(Date.now() / 1000) + seconds;
-  return '/api/piracy-evidence-file?' + new URLSearchParams(Object.assign({ id, exp: String(exp), sig: evidenceFileSig(id, exp, dl) }, dl ? { dl: '1', name: name || '' } : {}));
+  return '/api/piracy-evidence-file?' + new URLSearchParams(Object.assign({ id, exp: String(exp), sig: evidenceFileSig(id, exp, dl, who) }, who ? { who } : {}, dl ? { dl: '1', name: name || '' } : {}));
 }
 
 // The fingerprint list kept next to the files in Drive (fingerprints.csv),

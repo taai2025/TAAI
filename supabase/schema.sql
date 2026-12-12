@@ -1702,3 +1702,68 @@ CREATE INDEX IF NOT EXISTS team_todos_due ON team_todos (due_date);
 ALTER TABLE team_todos ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON team_todos TO service_role;
 GRANT USAGE, SELECT ON SEQUENCE team_todos_id_seq TO service_role;
+
+-- Piracy audit and custody log (2026-12-12). Append-only: who did what to
+-- the takedown log, scanner finds, evidence and records, and every evidence
+-- file opened, downloaded or exported. Each row's row_hash covers the row
+-- and the previous row's hash (a chain, ordered by seq), so changing or
+-- removing any earlier row shows up in piracy_audit_verify(). Edits and
+-- deletes are blocked by triggers, for the server's own key too.
+-- Written by netlify/functions/lib/piracy-audit.js, read in /team > Piracy > Activity.
+CREATE TABLE IF NOT EXISTS piracy_audit (
+  id        BIGSERIAL PRIMARY KEY,
+  seq       BIGINT UNIQUE,                 -- chain order, set by the trigger
+  at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  actor     TEXT NOT NULL,                 -- login email, or 'gmail-auto-log' / 'scanner'
+  action    TEXT NOT NULL,
+  target    TEXT,
+  detail    JSONB,
+  prev_hash TEXT,
+  row_hash  TEXT
+);
+CREATE INDEX IF NOT EXISTS piracy_audit_at ON piracy_audit (at DESC);
+CREATE OR REPLACE FUNCTION piracy_audit_hash(prev TEXT, s BIGINT, a TIMESTAMPTZ, who TEXT, act TEXT, tgt TEXT, det JSONB)
+RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+  SELECT encode(sha256(convert_to(
+    coalesce(prev, '') || '|' || s::text || '|' || to_char(a AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '|' ||
+    who || '|' || act || '|' || coalesce(tgt, '') || '|' || coalesce(det::text, ''), 'UTF8')), 'hex');
+$$;
+CREATE OR REPLACE FUNCTION piracy_audit_chain() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE last_seq BIGINT; last_hash TEXT;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('piracy_audit_chain'));
+  SELECT seq, row_hash INTO last_seq, last_hash FROM piracy_audit ORDER BY seq DESC NULLS LAST LIMIT 1;
+  NEW.seq := coalesce(last_seq, 0) + 1;
+  NEW.at := clock_timestamp();
+  NEW.prev_hash := last_hash;
+  NEW.row_hash := piracy_audit_hash(last_hash, NEW.seq, NEW.at, NEW.actor, NEW.action, NEW.target, NEW.detail);
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE FUNCTION piracy_audit_readonly() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'piracy_audit is append-only'; END $$;
+DROP TRIGGER IF EXISTS piracy_audit_chain ON piracy_audit;
+CREATE TRIGGER piracy_audit_chain BEFORE INSERT ON piracy_audit FOR EACH ROW EXECUTE FUNCTION piracy_audit_chain();
+DROP TRIGGER IF EXISTS piracy_audit_no_change ON piracy_audit;
+CREATE TRIGGER piracy_audit_no_change BEFORE UPDATE OR DELETE ON piracy_audit FOR EACH ROW EXECUTE FUNCTION piracy_audit_readonly();
+DROP TRIGGER IF EXISTS piracy_audit_no_truncate ON piracy_audit;
+CREATE TRIGGER piracy_audit_no_truncate BEFORE TRUNCATE ON piracy_audit FOR EACH STATEMENT EXECUTE FUNCTION piracy_audit_readonly();
+-- Checks the whole chain: total rows, and the first seq whose hash doesn't
+-- match (null when intact). A missing seq number counts as a break too.
+CREATE OR REPLACE FUNCTION piracy_audit_verify() RETURNS TABLE (total BIGINT, first_bad_seq BIGINT, last_hash TEXT)
+LANGUAGE plpgsql STABLE AS $$
+DECLARE r RECORD; prev TEXT := NULL; expect BIGINT := 1; n BIGINT := 0; bad BIGINT := NULL;
+BEGIN
+  FOR r IN SELECT * FROM piracy_audit ORDER BY seq LOOP
+    n := n + 1;
+    IF bad IS NULL AND (r.seq <> expect OR r.prev_hash IS DISTINCT FROM prev OR
+       r.row_hash <> piracy_audit_hash(prev, r.seq, r.at, r.actor, r.action, r.target, r.detail)) THEN
+      bad := r.seq;
+    END IF;
+    prev := r.row_hash; expect := r.seq + 1;
+  END LOOP;
+  RETURN QUERY SELECT n, bad, prev;
+END $$;
+ALTER TABLE piracy_audit ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT ON piracy_audit TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE piracy_audit_id_seq TO service_role;
+GRANT EXECUTE ON FUNCTION piracy_audit_verify() TO service_role;

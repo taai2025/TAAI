@@ -376,7 +376,8 @@
     // Piracy takedown log + notice generator (2026-11-12).
     piracy: { loaded: false, loading: false, error: null, msg: null, rows: [], signature: null, sub: 'log', filter: 'all', q: '', checking: false, saving: false, sigSaving: false, draft: null, candidates: [], candidatesReady: false, runs: [], terms: null, termsSaving: false, foundFilter: 'new',
       ev: { loaded: false, loading: false, error: null, files: [], reports: [], reportsReady: false, unfiled: [], view: 'report', q: '', fetchedAt: 0, open: {} },
-      rec: { loaded: false, loading: false, error: null, data: null, view: 'cases', q: '', fetchedAt: 0, open: {} } },
+      rec: { loaded: false, loading: false, error: null, data: null, view: 'cases', q: '', fetchedAt: 0, open: {} },
+      audit: { loaded: false, loading: false, error: null, ready: true, rows: [], verify: null, more: false, q: '' } },
     msg: null,
     msgType: null,
   };
@@ -7481,7 +7482,7 @@
     var t = function (key, label, count) {
       return '<button class="tab-btn' + (p.sub === key ? ' active' : '') + '" data-pirtab="' + key + '">' + label + (count ? ' <span class="tab-count">' + count + '</span>' : '') + '</button>';
     };
-    return '<div class="tabs subtabs">' + t('log', 'Log', p.rows.length) + t('found', 'Found', fresh ? fresh + ' new' : 0) + t('notice', 'New notice', 0) + t('evidence', 'Evidence', p.ev.files.length) + t('records', 'Records', p.rec.data ? (p.rec.data.cases || []).length : 0) + '</div>';
+    return '<div class="tabs subtabs">' + t('log', 'Log', p.rows.length) + t('found', 'Found', fresh ? fresh + ' new' : 0) + t('notice', 'New notice', 0) + t('evidence', 'Evidence', p.ev.files.length) + t('records', 'Records', p.rec.data ? (p.rec.data.cases || []).length : 0) + t('activity', 'Activity', 0) + '</div>';
   }
   function renderPiracyPanel() {
     var p = state.piracy;
@@ -7490,7 +7491,7 @@
     return '<div class="card">' +
       (p.error ? '<div class="msg msg-error">' + escapeHtml(p.error) + '</div>' : '') +
       (p.msg ? '<div class="msg msg-ok">' + escapeHtml(p.msg) + '</div>' : '') +
-      (p.sub === 'notice' ? renderPiracyNotice() : p.sub === 'found' ? renderPiracyFound() : p.sub === 'evidence' ? renderPiracyEvidence() : p.sub === 'records' ? renderPiracyRecords() : renderPiracyLog()) +
+      (p.sub === 'notice' ? renderPiracyNotice() : p.sub === 'found' ? renderPiracyFound() : p.sub === 'evidence' ? renderPiracyEvidence() : p.sub === 'records' ? renderPiracyRecords() : p.sub === 'activity' ? renderPiracyActivity() : renderPiracyLog()) +
     '</div>';
   }
 
@@ -7525,7 +7526,7 @@
   function recDocLink(path, label) {
     var d = state.piracy.rec.data, f = (d.files || {})[path];
     if (!f) return escapeHtml(label || '');
-    var href = f.url || f.drive_link;
+    var href = f.url ? evOpenUrl(f.url) : f.drive_link;
     return href ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener">' + escapeHtml(label || path.split('/').pop()) + '</a>' + (f.download ? ' <a class="field-hint" href="' + escapeHtml(f.download) + '">(download)</a>' : '') : escapeHtml(label || '');
   }
   function recTable(head, rows) {
@@ -7877,11 +7878,83 @@
       if (big.length) zipEntries.push({ name: '05 Files in Google Drive.txt', data: ['These files are not in the ZIP. Open each link while signed in to the Google account the evidence folder is shared with.', ''].concat(big.map(function (j) { return (j.num ? j.num + ' ' : '') + String(j.path).split('/').pop() + '\r\n  ' + (j.f.drive_link || '(no Drive link recorded)') + '\r\n  SHA-256: ' + (j.f.sha256 || '-'); })).join('\r\n') + '\r\n' });
       var blob = makeZip(zipEntries.concat(entries));
       var name = 'TAAI case pack - ' + packSafe(caseName) + ' - ' + new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()) + '.zip';
+      api('/team-piracy-audit', { method: 'POST', body: JSON.stringify({ what: 'case_pack_exported', target: caseName + ' (' + id + ')', detail: {
+        zip: name, kind: p.kind, files: jobs.map(function (j) { return { file: String(j.path || '').split('/').pop(), evidence_no: j.num || null, sha256: j.sha || null, recorded_sha256: j.f.sha256 || null, status: j.status }; }),
+        mismatched: mismatched, not_included: big.length } }) }).catch(function () {});
       var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
       return { name: name, note: (mismatched ? mismatched + ' file(s) did not match their fingerprint, see the READ ME. ' : '') + (big.length ? big.length + ' big file(s) are listed with Drive links. ' : '') + 'Open "01 READ ME FIRST.txt" inside it.' };
     });
+  }
+
+  // ── Activity (2026-12-12) ───────────────────────────────────────────────
+  // The piracy audit and custody log (piracy_audit, append-only and
+  // hash-chained in the database): who changed the takedown log or reviewed
+  // finds, every evidence file opened or downloaded, every case pack.
+  var AUDIT_LABELS = {
+    log_added: 'Added links to the takedown log', log_changed: 'Changed a takedown log entry', log_deleted: 'Deleted a takedown log entry',
+    links_checked: 'Checked links on Telegram', find_reviewed: 'Reviewed a scanner find', notice_auto_logged: 'Notice auto-logged from Gmail',
+    evidence_list_loaded: 'Loaded the evidence list', records_loaded: 'Loaded the records', evidence_opened: 'Opened an evidence file',
+    evidence_downloaded: 'Downloaded an evidence file', case_pack_exported: 'Exported a case pack'
+  };
+  function loadPiracyAudit(older) {
+    var a = state.piracy.audit;
+    a.loading = true; a.error = null;
+    var last = a.rows.length ? a.rows[a.rows.length - 1].seq : 0;
+    api('/team-piracy-audit' + (older && last ? '?before=' + last : '')).then(function (d) {
+      a.ready = d.ready !== false; a.error = d.ready === false ? null : (d.error || null);
+      a.rows = older ? a.rows.concat(d.rows || []) : (d.rows || []);
+      if (!older) a.verify = d.verify || null;
+      a.more = !!d.more; a.loaded = true; a.loading = false; render();
+    }).catch(function (err) { a.loading = false; a.loaded = true; a.error = err.message; render(); });
+  }
+  function auditSummary(r) {
+    var d = r.detail || {};
+    if (r.action === 'log_changed' && d.from && d.to) return Object.keys(d.to).map(function (k) { return k + ': ' + (d.from[k] == null ? '-' : d.from[k]) + ' → ' + (d.to[k] == null ? '-' : d.to[k]); }).join(', ');
+    if (r.action === 'find_reviewed') return (d.from || '-') + ' → ' + (d.to || '-');
+    if (r.action === 'log_added' || r.action === 'notice_auto_logged') return (d.added || 0) + ' added, ' + (d.updated || 0) + ' updated' + (d.links ? ' (' + d.links.length + ' links)' : '');
+    if (r.action === 'case_pack_exported') return (d.files ? d.files.length : 0) + ' files' + (d.mismatched ? ', ' + d.mismatched + ' fingerprint mismatch' : '') + (d.zip ? ' · ' + d.zip : '');
+    if (r.action === 'evidence_opened' || r.action === 'evidence_downloaded') return d.via === 'drive' ? 'sent to Google Drive (large file)' : '';
+    if (r.action === 'evidence_list_loaded') return (d.files || 0) + ' files';
+    if (r.action === 'records_loaded') return (d.cases || 0) + ' cases';
+    return '';
+  }
+  function renderPiracyActivity() {
+    var a = state.piracy.audit;
+    if (!a.loaded) return '<div class="field-hint">Loading activity…</div>';
+    if (!a.ready) return '<div class="msg msg-error">The activity log isn\'t set up yet: run the "Piracy audit and custody log" SQL at the end of supabase/schema.sql in the Supabase SQL editor.</div>';
+    var v = a.verify, q = (a.q || '').trim().toLowerCase();
+    var head = '<div class="field-hint" style="margin-bottom:10px;">Every change to the takedown log and scanner finds, and every evidence file opened, downloaded or exported, with who and when (IST). Entries can\'t be edited or deleted, and each one is chained to the one before it by a fingerprint, so any change to past entries shows up below.</div>' +
+      (v && !v.error ? (v.first_bad_seq
+          ? '<div class="msg msg-error"><b>Chain broken at entry #' + escapeHtml(String(v.first_bad_seq)) + '.</b> An entry from there on was changed or removed outside this page. Tell the owner.</div>'
+          : '<div class="msg msg-ok">Chain intact: all ' + Number(v.total || 0).toLocaleString('en-IN') + ' entries unchanged since they were written. Latest fingerprint <span class="ev-hash">' + escapeHtml(String(v.last_hash || '').slice(0, 16)) + '…</span></div>')
+        : v && v.error ? '<div class="msg msg-error">Could not check the chain: ' + escapeHtml(v.error) + '</div>' : '') +
+      '<div class="chal-toolbar"><input type="search" id="aud-search" placeholder="Search who, what, file or link" value="' + escapeHtml(a.q || '') + '">' +
+      '<button type="button" class="btn" id="aud-reload"' + (a.loading ? ' disabled' : '') + '>' + (a.loading ? 'Checking…' : 'Refresh and re-check') + '</button></div>';
+    if (a.error) head += '<div class="msg msg-error">' + escapeHtml(a.error) + '</div>';
+    var rows = a.rows.filter(function (r) { return !q || [r.actor, r.action, AUDIT_LABELS[r.action], r.target, JSON.stringify(r.detail || '')].join(' ').toLowerCase().indexOf(q) !== -1; });
+    if (!rows.length) return head + '<div class="field-hint">' + (a.rows.length ? 'Nothing matches.' : 'Nothing recorded yet.') + '</div>';
+    var fmt = function (iso) { return new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }); };
+    return head + '<div class="students-table-wrap"><table class="students-table pir-table aud-table"><thead><tr><th>#</th><th>When (IST)</th><th>Who</th><th>What</th><th>On</th><th>Details</th></tr></thead><tbody>' +
+      rows.map(function (r) {
+        return '<tr><td>' + escapeHtml(String(r.seq)) + '</td><td class="aud-when">' + escapeHtml(fmt(r.at)) + '</td><td>' + escapeHtml(r.actor || '') + '</td>' +
+          '<td>' + escapeHtml(AUDIT_LABELS[r.action] || r.action) + '</td><td class="rec-wide">' + escapeHtml(r.target || '') + '</td>' +
+          '<td class="rec-wide">' + escapeHtml(auditSummary(r)) + (r.detail ? '<details class="aud-raw"><summary>All details</summary><pre>' + escapeHtml(JSON.stringify(r.detail, null, 1)) + '</pre><div class="ev-hash">Entry fingerprint ' + escapeHtml(r.row_hash || '') + '</div></details>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      (a.more ? '<button type="button" class="btn" id="aud-more" style="margin-top:12px;"' + (a.loading ? ' disabled' : '') + '>Load older entries</button>' : '');
+  }
+  function bindPiracyActivity() {
+    var a = state.piracy.audit;
+    if (!a.loaded && !a.loading) loadPiracyAudit(false);
+    var rl = document.getElementById('aud-reload'); if (rl) rl.addEventListener('click', function () { loadPiracyAudit(false); render(); });
+    var mo = document.getElementById('aud-more'); if (mo) mo.addEventListener('click', function () { loadPiracyAudit(true); render(); });
+    var se = document.getElementById('aud-search');
+    if (se) {
+      var apply = function () { var v = se.value.trim(); if (v === a.q) return; a.q = v; render(); };
+      se.addEventListener('change', apply);
+      se.addEventListener('keydown', function (e) { if (e.key === 'Enter') apply(); });
+    }
   }
 
   // ── Evidence (2026-11-24) ───────────────────────────────────────────────
@@ -7931,6 +8004,8 @@
   }
   function evName(path) { return path.split('/').pop(); }
   function evNetwork(f) { return f.path.indexOf('/') === -1 ? 'Combined files' : f.path.split('/')[0].replace(/^\d+_/, '').replace(/-/g, ' '); }
+  // A person opening the file (not a thumbnail): the custody log records it (2026-12-12).
+  function evOpenUrl(u) { return u + (u.indexOf('?') === -1 ? '?' : '&') + 'open=1'; }
   function evDownloadUrl(f) { return f.url + (f.url.indexOf('?') === -1 ? '?' : '&') + 'download=' + encodeURIComponent(evName(f.path)); }
   function evCardHtml(f) {
     var isImg = /^image\//.test(f.type || '');
@@ -7940,10 +8015,10 @@
       (inDrive
         ? '<a class="ev-thumb ev-doc ev-drive" href="' + escapeHtml(f.drive_link) + '" target="_blank" rel="noopener"><span class="ev-drive-play" aria-hidden="true">▶</span><span>' + (/^video\//.test(f.type || '') ? 'Video' : f.type === 'application/pdf' ? 'PDF' : 'File') + ' in Google Drive</span></a>'
         : f.url
-        ? (isImg ? '<a class="ev-thumb" href="' + escapeHtml(f.url) + '" target="_blank" rel="noopener"><img loading="lazy" src="' + escapeHtml(f.url) + '" alt="' + escapeHtml((f.target || evName(f.path)) + ', ' + (f.what || 'screenshot')) + '"></a>'
+        ? (isImg ? '<a class="ev-thumb" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener"><img loading="lazy" src="' + escapeHtml(f.url) + '" alt="' + escapeHtml((f.target || evName(f.path)) + ', ' + (f.what || 'screenshot')) + '"></a>'
                  : /^video\//.test(f.type || '')
                    ? '<video class="ev-thumb ev-video" controls preload="metadata" playsinline src="' + escapeHtml(f.url) + '"></video>'
-                   : '<a class="ev-thumb ev-doc" href="' + escapeHtml(f.url) + '" target="_blank" rel="noopener">' + (f.type === 'application/pdf' ? 'PDF' : 'FILE') + '</a>')
+                   : '<a class="ev-thumb ev-doc" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener">' + (f.type === 'application/pdf' ? 'PDF' : 'FILE') + '</a>')
         : '<div class="ev-thumb ev-doc">?</div>') +
       '<div class="ev-meta">' +
         '<div class="ev-title">' + escapeHtml(f.target ? f.target.replace(/_/g, ' ') : evName(f.path)) + '</div>' +
@@ -7952,7 +8027,7 @@
         (f.links ? '<div class="ev-links">' + escapeHtml(f.links) + '</div>' : '') +
         '<div class="ev-hash" title="SHA-256 fingerprint of the original file">SHA-256 ' + escapeHtml(f.sha256 || '') + '</div>' +
         (inDrive ? '<div class="field-hint">Stored in Google Drive' + (f.drive_locked ? ', marked read-only' : '') + '. Checked against this fingerprint when uploaded.</div><div class="ev-actions"><a class="btn btn-small" href="' + escapeHtml(f.drive_link) + '" target="_blank" rel="noopener">Open in Google Drive</a></div>'
-          : f.url ? '<div class="ev-actions"><a class="btn btn-small" href="' + escapeHtml(f.url) + '" target="_blank" rel="noopener">Open</a><a class="btn btn-small" href="' + escapeHtml(f.download || evDownloadUrl(f)) + '">Download</a>' + driveBtn + '</div>' : '') +
+          : f.url ? '<div class="ev-actions"><a class="btn btn-small" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener">Open</a><a class="btn btn-small" href="' + escapeHtml(f.download || evDownloadUrl(f)) + '">Download</a>' + driveBtn + '</div>' : '') +
       '</div>' +
     '</div>';
   }
@@ -8183,6 +8258,7 @@
     });
     if (p.sub === 'evidence') bindPiracyEvidence();
     if (p.sub === 'records') bindPiracyRecords();
+    if (p.sub === 'activity') bindPiracyActivity();
     var filter = document.getElementById('pir-filter');
     if (filter) filter.addEventListener('change', function () { p.filter = filter.value; p.logLimit = 50; render(); });
     var search = document.getElementById('pir-search');

@@ -6,6 +6,7 @@
 // don't count a notice twice.
 import { getSupabase, json } from './lib/supabase.js';
 import { parseNoticeText, addPiracyItems, piracyIngestKey } from './lib/piracy.js';
+import { piracyAudit } from './lib/piracy-audit.js';
 
 function istDate(iso) {
   const d = new Date(iso);
@@ -40,5 +41,9 @@ export async function handler(event) {
     added: r.added || 0, updated: r.updated || 0,
   });
   if (insErr && !/duplicate/i.test(insErr.message)) return json(500, { error: insErr.message });
+  if (!insErr) await piracyAudit(supabase, 'gmail-auto-log', 'notice_auto_logged', label, {
+    message_id: messageId, sent_on: reportedOn, added: r.added || 0, updated: r.updated || 0,
+    links: items.slice(0, 200).map(it => it && it.link).filter(Boolean),
+  });
   return json(200, { ok: true, links: items.length, added: r.added || 0, updated: r.updated || 0 });
 }

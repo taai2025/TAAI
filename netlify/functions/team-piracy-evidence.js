@@ -8,6 +8,7 @@
 // date, network, target, links, description per file). The bucket is never
 // public; this hands out signed links that stop working after an hour.
 import { getSupabase, json, requireAdmin } from './lib/supabase.js';
+import { piracyAudit, actorOf } from './lib/piracy-audit.js';
 import { requireSection } from './lib/team-access.js';
 import { fileReports, evidenceFileUrl, EVIDENCE_PREVIEW_MAX } from './lib/piracy-evidence.js';
 
@@ -33,6 +34,7 @@ export async function handler(event, context) {
     const { data: csv } = await s.storage.from(BUCKET).download('reports.csv');
     if (csv) { ({ reports, unfiled } = fileReports(await csv.text(), files)); reportsReady = true; }
   } catch (e) { /* no reports.csv yet */ }
+  await piracyAudit(s, actorOf(auth), 'evidence_list_loaded', null, { files: files.length, reports: reports.length });
   return json(200, {
     ready: true,
     reportsReady, reports, unfiled,
@@ -41,7 +43,7 @@ export async function handler(event, context) {
     files: files.map(f => {
       if (f.drive_id && (f.bytes || 0) <= EVIDENCE_PREVIEW_MAX) {
         const name = f.path.split('/').pop();
-        return Object.assign({}, f, { url: evidenceFileUrl(f.drive_id, LINK_SECONDS, false), download: evidenceFileUrl(f.drive_id, LINK_SECONDS, true, name) });
+        return Object.assign({}, f, { url: evidenceFileUrl(f.drive_id, LINK_SECONDS, false, null, actorOf(auth)), download: evidenceFileUrl(f.drive_id, LINK_SECONDS, true, name, actorOf(auth)) });
       }
       return Object.assign({}, f, { url: null });
     }),

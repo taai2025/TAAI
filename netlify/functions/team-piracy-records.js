@@ -9,6 +9,7 @@
 // already in the evidence set ("piracy-evidence" manifest) point at that copy. These records name individuals and carry payment IDs: never public.
 // Links handed out here are signed and stop working after an hour.
 import { getSupabase, json, requireAdmin } from './lib/supabase.js';
+import { piracyAudit, actorOf } from './lib/piracy-audit.js';
 import { requireSection } from './lib/team-access.js';
 import { evidenceFileUrl, EVIDENCE_PREVIEW_MAX } from './lib/piracy-evidence.js';
 
@@ -45,12 +46,13 @@ export async function handler(event, context) {
       if (src.drive_id) {
         o.stored = 'drive'; o.drive_id = src.drive_id; o.drive_link = src.drive_link || 'https://drive.google.com/file/d/' + src.drive_id + '/view'; o.drive_locked = src.drive_locked;
         if ((f.bytes || src.bytes || 0) <= EVIDENCE_PREVIEW_MAX) {
-          o.url = evidenceFileUrl(src.drive_id, LINK_SECONDS, false);
-          o.download = evidenceFileUrl(src.drive_id, LINK_SECONDS, true, name);
+          o.url = evidenceFileUrl(src.drive_id, LINK_SECONDS, false, null, actorOf(auth));
+          o.download = evidenceFileUrl(src.drive_id, LINK_SECONDS, true, name, actorOf(auth));
         }
       }
       out[p] = o;
     }
+    await piracyAudit(s, actorOf(auth), 'records_loaded', null, { cases: (rec.cases || []).length, files: Object.keys(out).length });
     const body = Object.assign({}, rec, { ready: true, files: out, expires_in: LINK_SECONDS });
     return { statusCode: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify(body) };
   } catch (e) {

@@ -11,8 +11,17 @@
 import { getSupabase, json, requireAdmin } from './lib/supabase.js';
 import { requireSection } from './lib/team-access.js';
 import { PIRACY_TABLE, checkPiracyLinks, addPiracyItems, piracyIngestKey } from './lib/piracy.js';
+import { piracyAudit, actorOf } from './lib/piracy-audit.js';
 
 const STATUSES = ['reported', 'up', 'removed', 'moved', 'unchecked'];
+
+// A short version of a link check's result for the audit log.
+function summarize(r) {
+  if (!r || typeof r !== 'object') return null;
+  const out = {};
+  for (const k of Object.keys(r)) { const v = r[k]; out[k] = Array.isArray(v) ? v.length : (typeof v === 'object' ? null : v); }
+  return out;
+}
 
 function todayIST() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
@@ -62,6 +71,7 @@ export async function handler(event, context) {
     try {
       const ids = Array.isArray(body.ids) ? body.ids.slice(0, 200) : null;
       const result = await checkPiracyLinks(supabase, { ids, concurrency: 8, budgetMs: 8000 });
+      await piracyAudit(supabase, actorOf(auth), 'links_checked', ids ? ids.length + ' links' : 'all links', { ids, result: summarize(result) });
       return json(200, result);
     } catch (e) { return json(500, { error: e.message }); }
   }
@@ -71,6 +81,10 @@ export async function handler(event, context) {
     try {
       const r = await addPiracyItems(supabase, { items: body.items, notice_label: body.notice_label, reported_on: body.reported_on });
       if (r.empty) return json(400, { error: 'no valid Telegram links' });
+      await piracyAudit(supabase, actorOf(auth), 'log_added', body.notice_label || null, {
+        reported_on: body.reported_on || null, added: r.added, updated: r.updated,
+        links: body.items.slice(0, 200).map(it => it && it.link).filter(Boolean),
+      });
       return json(200, { ok: true, added: r.added, updated: r.updated });
     } catch (e) { return json(500, { error: e.message }); }
   }
@@ -79,9 +93,13 @@ export async function handler(event, context) {
   // 'dismissed' when it isn't piracy, 'new' to undo).
   if (event.httpMethod === 'PATCH' && body.candidate) {
     if (!body.id || !['new', 'confirmed', 'dismissed'].includes(body.status)) return json(400, { error: 'id and a valid status required' });
+    const { data: before } = await supabase.from('piracy_candidates').select('*').eq('id', body.id).maybeSingle();
     const { error } = await supabase.from('piracy_candidates')
       .update({ status: body.status, reviewed_at: body.status === 'new' ? null : new Date().toISOString() }).eq('id', body.id);
     if (error) return json(500, { error: error.message });
+    await piracyAudit(supabase, actorOf(auth), 'find_reviewed', before ? (before.link || before.title || String(body.id)) : String(body.id), {
+      id: body.id, from: before ? before.status : null, to: body.status,
+    });
     return json(200, { ok: true });
   }
 
@@ -95,16 +113,23 @@ export async function handler(event, context) {
     }
     if (typeof body.notes === 'string') patch.notes = clip(body.notes, 2000);
     if (!Object.keys(patch).length) return json(400, { error: 'nothing to update' });
+    const { data: before } = await supabase.from(PIRACY_TABLE).select('*').eq('id', body.id).maybeSingle();
     const { error } = await supabase.from(PIRACY_TABLE).update(patch).eq('id', body.id);
     if (error) return json(500, { error: error.message });
+    const was = {};
+    if (before) Object.keys(patch).forEach(k => { was[k] = before[k] == null ? null : before[k]; });
+    await piracyAudit(supabase, actorOf(auth), 'log_changed', before ? before.link : String(body.id), { id: body.id, from: was, to: patch });
     return json(200, { ok: true });
   }
 
   if (event.httpMethod === 'DELETE') {
     const id = (event.queryStringParameters || {}).id;
     if (!id) return json(400, { error: 'id required' });
+    const { data: before } = await supabase.from(PIRACY_TABLE).select('*').eq('id', id).maybeSingle();
     const { error } = await supabase.from(PIRACY_TABLE).delete().eq('id', id);
     if (error) return json(500, { error: error.message });
+    // The whole row is kept in the log, so a deletion can always be traced.
+    await piracyAudit(supabase, actorOf(auth), 'log_deleted', before ? before.link : id, { id, row: before || null });
     return json(200, { ok: true });
   }
 

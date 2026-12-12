@@ -8,17 +8,26 @@
 import crypto from 'node:crypto';
 import { evidenceFileSig, EVIDENCE_PREVIEW_MAX } from './lib/piracy-evidence.js';
 import { driveConfigured, fileInfo, downloadFile } from './lib/gdrive.js';
+import { getSupabase } from './lib/supabase.js';
+import { piracyAudit } from './lib/piracy-audit.js';
 
 export async function handler(event) {
   const q = event.queryStringParameters || {};
-  const id = String(q.id || ''), exp = Number(q.exp), dl = q.dl === '1';
+  const id = String(q.id || ''), exp = Number(q.exp), dl = q.dl === '1', who = String(q.who || '').slice(0, 200);
   const good = /^[\w-]{10,100}$/.test(id) && exp > Date.now() / 1000 && typeof q.sig === 'string' &&
-    q.sig.length === 40 && crypto.timingSafeEqual(Buffer.from(q.sig), Buffer.from(evidenceFileSig(id, exp, dl)));
+    q.sig.length === 40 && crypto.timingSafeEqual(Buffer.from(q.sig), Buffer.from(evidenceFileSig(id, exp, dl, who)));
   if (!good) return { statusCode: 403, body: 'This link has expired. Reload /team.' };
   if (!driveConfigured()) return { statusCode: 503, body: 'Google Drive is not connected on the server.' };
   try {
     const info = await fileInfo(id);
     const drive = info.webViewLink || 'https://drive.google.com/file/d/' + id + '/view';
+    // Custody log (2026-12-12): downloads and full opens are recorded with who,
+    // which file and its Drive id. Thumbnails in the grid are not (open=1 marks
+    // a person opening the file itself).
+    if (dl || q.open === '1') {
+      await piracyAudit(getSupabase(), who || 'unknown (old link)', dl ? 'evidence_downloaded' : 'evidence_opened', info.name || id,
+        { drive_id: id, bytes: Number(info.size) || null, via: Number(info.size) > EVIDENCE_PREVIEW_MAX || info.trashed ? 'drive' : 'team' });
+    }
     if (info.trashed || Number(info.size) > EVIDENCE_PREVIEW_MAX) return { statusCode: 302, headers: { Location: drive }, body: '' };
     const { buf, type } = await downloadFile(id);
     const name = String(q.name || info.name || 'evidence').replace(/[^\w.() -]/g, '_');
