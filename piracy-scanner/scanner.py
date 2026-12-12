@@ -137,6 +137,15 @@ def course_hits(text):
 TME_RE = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/(\+[\w-]+|joinchat/[\w-]+|[A-Za-z0-9_]{5,32})(?:/\d+)?", re.I)
 AT_RE = re.compile(r"(?<![\w@])@([A-Za-z0-9_]{5,32})")
 SKIP_USERNAMES = {"joinchat", "share", "addstickers", "proxy", "iv", "s", "c"}
+# TAAI's own Telegram (lowercase usernames). Never flagged: the first real run
+# (2026-12-12) listed @ManojGateDA, the group the website links to, as a find.
+OWN_USERNAMES = {"manojgateda"}
+
+
+def taken_down(ch):
+    """Telegram already blocked it everywhere (copyright etc.): nothing to report."""
+    return bool(getattr(ch, "restricted", False)) and any(
+        getattr(r, "platform", "") == "all" for r in (getattr(ch, "restriction_reason", None) or []))
 
 
 def links_in(message):
@@ -274,6 +283,9 @@ async def scan():
 
     def enqueue(ch, depth, via):
         if not isinstance(ch, types.Channel) or ch.id in seen_ids:
+            return
+        if (getattr(ch, "username", None) or "").lower() in OWN_USERNAMES or taken_down(ch):
+            seen_ids.add(ch.id)
             return
         seen_ids.add(ch.id)
         queue.append((ch, depth, via))
