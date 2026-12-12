@@ -788,6 +788,10 @@
   .ev-upload input[type=file] { font-size: 13px; color: var(--ink); max-width: 100%; }
   .ev-up-row { display: grid; grid-template-columns: 180px 1fr; gap: 10px; }
   .ev-queue > summary { text-transform: none; }
+  /* Sub-tab rows wider than a phone scroll sideways inside themselves, not the page (2026-12-13). */
+  .tabs.subtabs, .tabs.ev-view-tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .tabs.subtabs::-webkit-scrollbar, .tabs.ev-view-tabs::-webkit-scrollbar { display: none; }
+  .tabs.subtabs .tab-btn, .tabs.ev-view-tabs .tab-btn { flex: 0 0 auto; white-space: nowrap; }
   .ev-queue code { font-size: 12px; overflow-wrap: anywhere; }
   .ev-scan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
   .ev-scan li { display: flex; gap: 12px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; min-width: 0; }
@@ -893,12 +897,12 @@
   button.linklike { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }
   @media (max-width: 600px) { .pir-fam-meta { text-align: left; } }
   .pir-warn-dup, .pir-warn-invite, .pir-warn-mismatch { border-color: rgba(251,191,36,0.5); background: rgba(251,191,36,0.08); }
-  .pir-found { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .pir-found { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
   .pir-found a { word-break: break-all; }
   .pir-found-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
   .pir-score { display: flex; flex-direction: column; align-items: center; font-size: 20px; font-weight: 700; line-height: 1; }
   .pir-score span { font-size: 10px; font-weight: 500; color: var(--ink-soft, #aaa); margin-top: 3px; }
-  .pir-reasons { margin: 0; padding-left: 18px; font-size: 13px; }
+  .pir-reasons { margin: 0; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
   .pir-found-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
   @media (max-width: 600px) { .pir-grid { grid-template-columns: 1fr; } }
   /* Piracy: Gmail auto-log panel (2026-11-13) */

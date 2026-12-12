@@ -1897,3 +1897,20 @@ CREATE TABLE IF NOT EXISTS piracy_capture_queue (
 CREATE INDEX IF NOT EXISTS piracy_capture_queue_open ON piracy_capture_queue (done_at, requested_at);
 ALTER TABLE piracy_capture_queue ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_capture_queue TO service_role;
+
+-- Search terms the piracy scanner learns by itself (2026-12-13): distinctive
+-- file names and hashtags of TAAI posts in CONFIRMED pirate chats, searched
+-- inside suspicious chats on later runs. Retired automatically after 6 runs in
+-- a row without a hit; /team > Piracy > Found can stop or restart any of them.
+CREATE TABLE IF NOT EXISTS piracy_learned_terms (
+  term              TEXT PRIMARY KEY,
+  source            TEXT,                              -- the post it was learned from
+  kind              TEXT,                              -- file | hashtag
+  learned_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  hits              INTEGER NOT NULL DEFAULT 0,        -- posts it turned up inside chats, all runs
+  runs_without_hit  INTEGER NOT NULL DEFAULT 0,
+  last_hit_at       TIMESTAMPTZ,
+  status            TEXT NOT NULL DEFAULT 'active'     -- active | retired | ignored
+);
+ALTER TABLE piracy_learned_terms ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_learned_terms TO service_role;

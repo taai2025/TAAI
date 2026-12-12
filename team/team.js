@@ -7256,6 +7256,8 @@
       p.captures = data.captures || [];
       p.clouds = data.clouds || [];
       p.cloudsReady = !!data.cloudsReady;
+      p.learned = data.learned || [];
+      p.learnedReady = !!data.learnedReady;
       p.famOf = data.famOf || {};
       p.error = data.error || null;
       p.loaded = true; p.loading = false;
@@ -7963,7 +7965,8 @@
     evidence_list_loaded: 'Loaded the evidence list', records_loaded: 'Loaded the records', evidence_opened: 'Opened an evidence file',
     evidence_downloaded: 'Downloaded an evidence file', case_pack_exported: 'Exported a case pack',
     evidence_links_checked: 'Checked reported links (Evidence)', evidence_capture_requested: 'Asked for a screenshot', evidence_capture_cancelled: 'Cancelled a screenshot request',
-    evidence_verified: 'Verified evidence fingerprints', evidence_uploaded: 'Added an evidence file', cloud_link_reviewed: 'Reviewed a cloud link'
+    evidence_verified: 'Verified evidence fingerprints', evidence_uploaded: 'Added an evidence file', cloud_link_reviewed: 'Reviewed a cloud link',
+    learned_term_reviewed: 'Changed a learned search term'
   };
   // Network (2026-12-12): who forwards from, links to or looks like whom
   // (team-piracy-graph.js, lib/piracy-graph.js). Drawn with a small force
@@ -8193,7 +8196,7 @@
   function auditSummary(r) {
     var d = r.detail || {};
     if (r.action === 'log_changed' && d.from && d.to) return Object.keys(d.to).map(function (k) { return k + ': ' + (d.from[k] == null ? '-' : d.from[k]) + ' → ' + (d.to[k] == null ? '-' : d.to[k]); }).join(', ');
-    if (r.action === 'find_reviewed') return (d.from || '-') + ' → ' + (d.to || '-');
+    if (r.action === 'find_reviewed' || r.action === 'learned_term_reviewed') return (d.from || '-') + ' → ' + (d.to || '-');
     if (r.action === 'log_added' || r.action === 'notice_auto_logged') return (d.added || 0) + ' added, ' + (d.updated || 0) + ' updated' + (d.links ? ' (' + d.links.length + ' links)' : '');
     if (r.action === 'case_pack_exported') return (d.files ? d.files.length : 0) + ' files' + (d.mismatched ? ', ' + d.mismatched + ' fingerprint mismatch' : '') + (d.zip ? ' · ' + d.zip : '');
     if (r.action === 'evidence_opened' || r.action === 'evidence_downloaded') return d.via === 'drive' ? 'sent to Google Drive (large file)' : '';
@@ -9183,6 +9186,7 @@
       cards +
       renderPirClouds() +
       renderPiracyTermStats() +
+      renderPirLearned() +
       '<details class="pir-sig" style="margin-top:18px;"><summary>Search terms</summary>' +
         '<textarea id="pir-terms-text" rows="10" placeholder="' + escapeHtml(PIR_SCANNER_DEFAULT_TERMS.join('\n')) + '">' + escapeHtml(p.terms || '') + '</textarea>' +
         '<div style="display:flex;gap:8px;margin-top:8px;"><button type="button" class="btn btn-primary" id="pir-terms-save"' + (p.termsSaving ? ' disabled' : '') + '>' + (p.termsSaving ? 'Saving…' : 'Save search terms') + '</button></div>' +
@@ -9191,6 +9195,25 @@
     );
   }
 
+  // Terms the scanner learned by itself from TAAI posts in confirmed pirate
+  // chats (piracy_learned_terms, 2026-12-13).
+  function renderPirLearned() {
+    var p = state.piracy, list = p.learned || [];
+    var head = '<details class="pir-sig" style="margin-top:18px;"' + (p.learnedOpen ? ' open' : '') + ' id="pir-learned"><summary>Learned search terms' + (list.length ? ' (' + list.filter(function (t) { return t.status === 'active'; }).length + ' in use)' : '') + '</summary>' +
+      '<div class="field-hint" style="margin:8px 0;">The scanner learns these by itself: distinctive file names and hashtags of TAAI posts in chats confirmed as piracy (in the takedown log, or marked "Confirmed" here). It searches them inside suspicious chats on later runs, and retires any term that finds nothing for 6 runs in a row. Stop any that look wrong.</div>';
+    if (!p.learnedReady) return head + '<div class="field-hint">Not set up yet: run the piracy_learned_terms SQL at the end of supabase/schema.sql.</div></details>';
+    if (!list.length) return head + '<div class="field-hint">Nothing learned yet. Terms come from the next scanner runs.</div></details>';
+    var label = { active: 'In use', retired: 'Retired (no hits)', ignored: 'Stopped' };
+    return head + '<div class="students-table-wrap"><table class="students-table sitedata-table pir-table"><thead><tr><th>Term</th><th>Learned from</th><th>Hits</th><th>State</th><th></th></tr></thead><tbody>' +
+      list.map(function (t) {
+        return '<tr><td><b>' + escapeHtml(t.term) + '</b><div class="field-hint">' + escapeHtml(t.kind === 'hashtag' ? 'hashtag' : 'file name') + ', ' + escapeHtml(fmtIstDateTime(t.learned_at)) + '</div></td>' +
+          '<td>' + (t.source ? '<a href="' + escapeHtml(t.source) + '" target="_blank" rel="noopener">' + escapeHtml(t.source.replace('https://t.me/', '')) + '</a>' : '-') + '</td>' +
+          '<td>' + Number(t.hits || 0).toLocaleString('en-IN') + (t.last_hit_at ? '<div class="field-hint">last ' + escapeHtml(fmtIstDateTime(t.last_hit_at)) + '</div>' : '') + '</td>' +
+          '<td>' + escapeHtml(label[t.status] || t.status) + (t.status === 'active' && t.runs_without_hit ? '<div class="field-hint">' + t.runs_without_hit + ' run' + (t.runs_without_hit === 1 ? '' : 's') + ' without a hit</div>' : '') + '</td>' +
+          '<td>' + (t.status === 'active' ? '<button type="button" class="btn btn-small js-pir-learned" data-term="' + escapeHtml(t.term) + '" data-status="ignored">Stop using</button>'
+            : '<button type="button" class="btn btn-small js-pir-learned" data-term="' + escapeHtml(t.term) + '" data-status="active">Use again</button>') + '</td></tr>';
+      }).join('') + '</tbody></table></div></details>';
+  }
   // Which search terms find things: totals over every scanner run
   // (piracy_scan_runs) plus how the channels each term matched were judged
   // (piracy_candidates.matched_terms + status).
@@ -9263,6 +9286,18 @@
         pirSaveDraft();
         setStatus(c.id, 'confirmed').catch(function () {});
         p.sub = 'notice'; p.msg = 'Added to the notice draft. Check the details and rewrite "Nature of infringement" in your own words.'; render();
+      });
+    });
+    var ld = document.getElementById('pir-learned');
+    if (ld) ld.addEventListener('toggle', function () { p.learnedOpen = ld.open; });
+    document.querySelectorAll('.js-pir-learned').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var term = b.getAttribute('data-term'), st = b.getAttribute('data-status');
+        b.disabled = true;
+        api('/team-piracy', { method: 'PATCH', body: JSON.stringify({ learned: true, term: term, status: st }) }).then(function () {
+          (p.learned || []).forEach(function (t) { if (t.term === term) { t.status = st; if (st === 'active') t.runs_without_hit = 0; } });
+          render();
+        }).catch(function (err) { p.error = err.message; render(); });
       });
     });
     var ts = document.getElementById('pir-terms-save');

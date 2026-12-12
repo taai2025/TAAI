@@ -77,6 +77,12 @@ export async function handler(event, context) {
       const { data: cl, error: clErr } = await supabase.from('piracy_cloud_links').select('*').order('first_seen_at', { ascending: false }).limit(1000);
       if (!clErr) { clouds = cl || []; cloudsReady = true; }
     } catch (e) { /* table not added yet */ }
+    // Search terms the scanner learned from confirmed pirate chats (2026-12-13).
+    let learned = [], learnedReady = false;
+    try {
+      const { data: lt, error: ltErr } = await supabase.from('piracy_learned_terms').select('*').order('learned_at', { ascending: false }).limit(500);
+      if (!ltErr) { learned = lt || []; learnedReady = true; }
+    } catch (e) { /* table not added yet */ }
     if (error) return json(200, { rows: [], signature, terms, candidates, candidatesReady, runs, ingest, error: error.message });
     // Re-upload families: pure computation on what was just read (about 10 ms
     // for 240 log rows), so it can't break the tab: on any error, none.
@@ -90,7 +96,7 @@ export async function handler(event, context) {
         if (i !== undefined) famOf[x.link] = i;
       }
     } catch (e) { families = []; famOf = {}; }
-    return json(200, { rows: data || [], signature, terms, candidates, candidatesReady, runs, ingest, families, famOf, captures, clouds, cloudsReady });
+    return json(200, { rows: data || [], signature, terms, candidates, candidatesReady, runs, ingest, families, famOf, captures, clouds, cloudsReady, learned, learnedReady });
   }
 
   let body;
@@ -127,6 +133,17 @@ export async function handler(event, context) {
       .update({ status: body.status, reviewed_at: body.status === 'new' ? null : new Date().toISOString() }).eq('url', body.url);
     if (error) return json(500, { error: error.message });
     await piracyAudit(supabase, actorOf(auth), 'cloud_link_reviewed', body.url, { from: before ? before.status : null, to: body.status });
+    return json(200, { ok: true });
+  }
+
+  if (event.httpMethod === 'PATCH' && body.learned) {
+    if (!body.term || !['active', 'ignored'].includes(body.status)) return json(400, { error: 'term and a valid status required' });
+    const patch = { status: body.status };
+    if (body.status === 'active') patch.runs_without_hit = 0;
+    const { data: before } = await supabase.from('piracy_learned_terms').select('status').eq('term', body.term).maybeSingle();
+    const { error } = await supabase.from('piracy_learned_terms').update(patch).eq('term', body.term);
+    if (error) return json(500, { error: error.message });
+    await piracyAudit(supabase, actorOf(auth), 'learned_term_reviewed', body.term, { from: before ? before.status : null, to: body.status });
     return json(200, { ok: true });
   }
 
