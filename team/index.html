@@ -784,6 +784,35 @@
   .pir-out-body { height: 420px; }
   .pir-warnings { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
   .pir-warn { font-size: 13px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); word-break: break-word; }
+  /* Piracy network (2026-12-12) */
+  .net-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; margin-top: 10px; }
+  .net-box { border: 1px solid var(--line); border-radius: 12px; height: 560px; overflow: hidden; background: rgba(255,255,255,0.02); }
+  .net-box svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+  .net-box svg:active { cursor: grabbing; }
+  .net-info { border: 1px solid var(--line); border-radius: 12px; padding: 12px; max-height: 560px; overflow: auto; font-size: 13px; word-break: break-word; }
+  .nl { stroke: rgba(148,163,184,0.35); stroke-width: 1; }
+  .nl-same { stroke: rgba(96,165,250,0.75); stroke-width: 2; }
+  .nl-forward { stroke: rgba(248,113,113,0.6); stroke-width: 1.4; }
+  .nl-invite { stroke-dasharray: 2 3; }
+  .nl-link { stroke-dasharray: 5 4; }
+  .nn { cursor: pointer; }
+  .nn circle { stroke: rgba(0,0,0,0.5); stroke-width: 1; }
+  .nn text { font-size: 9px; fill: var(--ink); paint-order: stroke; stroke: rgba(0,0,0,0.6); stroke-width: 2.5px; pointer-events: none; }
+  .nn-suspect circle { stroke: #fff; stroke-width: 1.5; }
+  .has-sel .nn:not(.on) { opacity: 0.18; }
+  .has-sel .nl:not(.on) { opacity: 0.1; }
+  .nn.sel circle { stroke: #fff; stroke-width: 3; }
+  .net-legend { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; opacity: 0.85; }
+  .net-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .net-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+  .net-legend i.ln { width: 18px; height: 0; border-radius: 0; border-top: 2px solid rgba(148,163,184,0.7); }
+  .net-legend i.ln-same { border-top-color: rgba(96,165,250,0.9); }
+  .net-legend i.ln-forward { border-top-color: rgba(248,113,113,0.8); }
+  .net-legend i.ln-link { border-top-style: dashed; }
+  .net-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+  .net-links { list-style: none; margin: 6px 0 0; padding: 0; }
+  .net-links li { padding: 5px 0; border-top: 1px dashed var(--line); }
+  @media (max-width: 900px) { .net-wrap { grid-template-columns: 1fr; } .net-box { height: 420px; } .net-info { max-height: none; } }
   /* Re-upload families (2026-12-12) */
   .pir-fam { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
   .pir-fam.is-focus { border-color: rgba(251,191,36,0.8); box-shadow: 0 0 0 2px rgba(251,191,36,0.25); }

@@ -377,7 +377,8 @@
     piracy: { loaded: false, loading: false, error: null, msg: null, rows: [], signature: null, sub: 'log', filter: 'all', q: '', checking: false, saving: false, sigSaving: false, draft: null, candidates: [], candidatesReady: false, runs: [], terms: null, termsSaving: false, foundFilter: 'new',
       ev: { loaded: false, loading: false, error: null, files: [], reports: [], reportsReady: false, unfiled: [], view: 'report', q: '', fetchedAt: 0, open: {} },
       rec: { loaded: false, loading: false, error: null, data: null, view: 'cases', q: '', fetchedAt: 0, open: {} },
-      audit: { loaded: false, loading: false, error: null, ready: true, rows: [], verify: null, more: false, q: '' } },
+      audit: { loaded: false, loading: false, error: null, ready: true, rows: [], verify: null, more: false, q: '' },
+      net: { loaded: false, loading: false, error: null, ready: true, graph: null, sel: null, show: 'linked', layout: null } },
     msg: null,
     msgType: null,
   };
@@ -7541,7 +7542,7 @@
     var t = function (key, label, count) {
       return '<button class="tab-btn' + (p.sub === key ? ' active' : '') + '" data-pirtab="' + key + '">' + label + (count ? ' <span class="tab-count">' + count + '</span>' : '') + '</button>';
     };
-    return '<div class="tabs subtabs">' + t('log', 'Log', p.rows.length) + t('found', 'Found', fresh ? fresh + ' new' : 0) + t('notice', 'New notice', 0) + t('evidence', 'Evidence', p.ev.files.length) + t('records', 'Records', p.rec.data ? (p.rec.data.cases || []).length : 0) + t('activity', 'Activity', 0) + '</div>';
+    return '<div class="tabs subtabs">' + t('log', 'Log', p.rows.length) + t('found', 'Found', fresh ? fresh + ' new' : 0) + t('notice', 'New notice', 0) + t('evidence', 'Evidence', p.ev.files.length) + t('records', 'Records', p.rec.data ? (p.rec.data.cases || []).length : 0) + t('network', 'Network', 0) + t('activity', 'Activity', 0) + '</div>';
   }
   function renderPiracyPanel() {
     var p = state.piracy;
@@ -7550,7 +7551,7 @@
     return '<div class="card">' +
       (p.error ? '<div class="msg msg-error">' + escapeHtml(p.error) + '</div>' : '') +
       (p.msg ? '<div class="msg msg-ok">' + escapeHtml(p.msg) + '</div>' : '') +
-      (p.sub === 'notice' ? renderPiracyNotice() : p.sub === 'found' ? renderPiracyFound() : p.sub === 'evidence' ? renderPiracyEvidence() : p.sub === 'records' ? renderPiracyRecords() : p.sub === 'activity' ? renderPiracyActivity() : renderPiracyLog()) +
+      (p.sub === 'notice' ? renderPiracyNotice() : p.sub === 'found' ? renderPiracyFound() : p.sub === 'evidence' ? renderPiracyEvidence() : p.sub === 'records' ? renderPiracyRecords() : p.sub === 'activity' ? renderPiracyActivity() : p.sub === 'network' ? renderPiracyNetwork() : renderPiracyLog()) +
     '</div>';
   }
 
@@ -7957,6 +7958,201 @@
     evidence_list_loaded: 'Loaded the evidence list', records_loaded: 'Loaded the records', evidence_opened: 'Opened an evidence file',
     evidence_downloaded: 'Downloaded an evidence file', case_pack_exported: 'Exported a case pack'
   };
+  // Network (2026-12-12): who forwards from, links to or looks like whom
+  // (team-piracy-graph.js, lib/piracy-graph.js). Drawn with a small force
+  // layout in the browser, no library.
+  var NET_STATE = { pirate: ['Pirate, still up', '#ef4444'], removed: ['Removed or blocked', '#6b7280'], suspect: ['Suspect (linked with pirates)', '#f59e0b'], cleared: ['Marked not piracy', '#94a3b8'], linked: ['Linked with one pirate', '#a8a29e'] };
+  var NET_KIND = { same: 'same pirate', forward: 'forwarded posts', link: 'links or @mentions', invite: 'invite link' };
+  function loadPiracyNetwork() {
+    var n = state.piracy.net;
+    n.loading = true; n.error = null;
+    api('/team-piracy-graph').then(function (d) {
+      n.graph = d.graph || null; n.ready = d.ready !== false; n.layout = null; n.loaded = true; n.loading = false; render();
+    }).catch(function (err) { n.loading = false; n.loaded = true; n.error = err.message; render(); });
+  }
+  function netLabel(x) {
+    return x.title || (x.key.indexOf('u:') === 0 ? '@' + x.key.slice(2) : x.key.indexOf('tg:') === 0 ? 'Private channel ' + x.key.slice(3) : 'Invite link');
+  }
+  // show: 'linked' (default: channels with at least one link), 'live'
+  // (linked pirates still up and suspects), 'all' (also lone channels).
+  function netVisible(g, show) {
+    var ok = function (x) { return show === 'live' ? (x.state === 'pirate' || x.state === 'suspect') : true; };
+    var keep = {}; g.nodes.forEach(function (x) { if (ok(x)) keep[x.key] = 1; });
+    var links = g.links.filter(function (l) { return keep[l.a] && keep[l.b]; });
+    if (show !== 'all') { var has = {}; links.forEach(function (l) { has[l.a] = has[l.b] = 1; }); keep = has; }
+    return { nodes: g.nodes.filter(function (x) { return keep[x.key]; }), links: links };
+  }
+  function netLayout(nodes, links) {
+    var N = nodes.length, idx = {}, P = [];
+    nodes.forEach(function (x, i) { idx[x.key] = i; var a = i * 2.39996, r = 14 * Math.sqrt(i + 1); P.push({ x: r * Math.cos(a), y: r * Math.sin(a), dx: 0, dy: 0 }); });
+    var L = links.map(function (l) { return [idx[l.a], idx[l.b]]; });
+    var ITER = N > 250 ? 180 : 260;
+    for (var it = 0; it < ITER; it++) {
+      var t = 8 * (1 - it / ITER) + 0.5;
+      for (var i = 0; i < N; i++) { P[i].dx = -P[i].x * 0.03; P[i].dy = -P[i].y * 0.03; }
+      for (i = 0; i < N; i++) for (var j = i + 1; j < N; j++) {
+        var dx = P[i].x - P[j].x, dy = P[i].y - P[j].y, d2 = dx * dx + dy * dy || 0.01;
+        if (d2 > 40000) continue;
+        var f = 700 / d2; P[i].dx += dx * f; P[i].dy += dy * f; P[j].dx -= dx * f; P[j].dy -= dy * f;
+      }
+      L.forEach(function (e) {
+        var a = P[e[0]], b = P[e[1]], dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) || 0.01, f = (d - 34) * 0.06 / d;
+        a.dx += dx * f; a.dy += dy * f; b.dx -= dx * f; b.dy -= dy * f;
+      });
+      P.forEach(function (q) { var m = Math.sqrt(q.dx * q.dx + q.dy * q.dy) || 1, s2 = Math.min(m, t) / m; q.x += q.dx * s2; q.y += q.dy * s2; });
+    }
+    var out = {}; nodes.forEach(function (x, i) { out[x.key] = { x: P[i].x, y: P[i].y }; });
+    return out;
+  }
+  function renderPiracyNetwork() {
+    var n = state.piracy.net;
+    if (!n.loaded) { if (!n.loading) setTimeout(loadPiracyNetwork, 0); return '<div class="field-hint">Loading the network…</div>'; }
+    if (n.error) return '<div class="msg error">' + escapeHtml(n.error) + '</div>';
+    var g = n.graph, tot = g.totals || {};
+    var byKey = {}; g.nodes.forEach(function (x) { byKey[x.key] = x; });
+    var counts = { pirate: 0, removed: 0, suspect: 0, cleared: 0, linked: 0 };
+    g.nodes.forEach(function (x) { counts[x.state]++; });
+    var suspects = g.suspects.map(function (k) { return byKey[k]; }).filter(Boolean);
+    return (
+      (!n.ready ? '<div class="msg" style="margin-bottom:12px;">The network tables aren\'t set up yet, so this only shows the takedown log and "same pirate" links. Run the <code>piracy_nodes</code> / <code>piracy_edges</code> SQL at the end of <code>supabase/schema.sql</code>, then the scanner fills in who forwards from and links to whom.</div>' : '') +
+      '<div class="chal-stats">' +
+        '<div class="chal-stat"><b>' + counts.pirate + '</b><span>pirates still up</span></div>' +
+        '<div class="chal-stat"><b>' + counts.removed + '</b><span>removed or blocked</span></div>' +
+        '<div class="chal-stat"><b>' + counts.suspect + '</b><span>suspects</span></div>' +
+        '<div class="chal-stat"><b>' + (tot.scanned || 0) + '</b><span>channels read by the scanner</span></div>' +
+      '</div>' +
+      '<div class="field-hint" style="margin:10px 0;line-height:1.6;">Every dot is a Telegram channel, group or invite. Lines mean one forwarded posts from the other, linked to it, or looks like the same pirate. A <b>suspect</b> is linked with known pirates but isn\'t in the log: it may not say "TAAI" anywhere. Open it and check before you report it; a link alone isn\'t proof. Click a dot for details. Drag to move, scroll or pinch to zoom.</div>' +
+      '<div class="chal-toolbar">' +
+        '<select id="net-show">' + [['linked', 'Channels with links'], ['live', 'Only pirates still up and suspects'], ['all', 'Everything, also channels with no links']].map(function (o) { return '<option value="' + o[0] + '"' + (n.show === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>' +
+        '<button type="button" class="btn" id="net-reload">↻ Reload</button>' +
+        '<span class="net-legend">' + Object.keys(NET_STATE).map(function (k) { return '<span><i style="background:' + NET_STATE[k][1] + '"></i>' + escapeHtml(NET_STATE[k][0]) + '</span>'; }).join('') +
+          '<span><i class="ln ln-same"></i>same pirate</span><span><i class="ln ln-forward"></i>forwarded</span><span><i class="ln ln-link"></i>link</span></span>' +
+      '</div>' +
+      '<div class="net-wrap"><div class="net-box" id="net-box"></div><div class="net-info" id="net-info"><div class="field-hint">Click a dot to see the channel, why it\'s here and what it\'s linked with.</div></div></div>' +
+      '<h3 style="margin:22px 0 8px;font-size:16px;">Suspects not in the log (' + suspects.length + ')</h3>' +
+      (suspects.length ? '<div class="students-table-wrap"><table class="students-table sitedata-table"><thead><tr><th>Channel</th><th>Linked pirates</th><th>Members</th><th>Scanner</th><th></th></tr></thead><tbody>' +
+        suspects.map(function (x) {
+          return '<tr><td><div class="pir-name">' + escapeHtml(netLabel(x)) + '</div><a href="' + escapeHtml(x.link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(String(x.link).replace('https://', '')) + '</a></td>' +
+            '<td>' + x.near + '</td><td>' + (x.subs ? Number(x.subs).toLocaleString('en-IN') : '-') + '</td>' +
+            '<td>' + (x.find ? escapeHtml({ 'new': 'In Found', confirmed: 'Confirmed', dismissed: 'Not piracy' }[x.find.status] || x.find.status) : x.read ? 'Read, score ' + (x.score || 0) : 'Not read yet') + '</td>' +
+            '<td><button type="button" class="btn btn-small js-net-pick" data-key="' + escapeHtml(x.key) + '">Show</button></td></tr>';
+        }).join('') + '</tbody></table></div>'
+        : '<div class="field-hint">' + (n.ready ? 'None yet. They appear after the scanner has read channels that known pirates link to.' : 'None yet: suspects come from the scanner\'s network data.') + '</div>') +
+      (tot.dropped ? '<div class="field-hint" style="margin-top:8px;">' + tot.dropped + ' more weakly linked channels are left out of the drawing.</div>' : '')
+    );
+  }
+  function netInfoHtml(x, g) {
+    var byKey = {}; g.nodes.forEach(function (y) { byKey[y.key] = y; });
+    var links = g.links.filter(function (l) { return l.a === x.key || l.b === x.key; });
+    var st = NET_STATE[x.state] || [x.state, '#888'];
+    return '<div class="pir-name" style="font-size:15px;">' + escapeHtml(netLabel(x)) + '</div>' +
+      '<a href="' + escapeHtml(x.link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(String(x.link).replace('https://', '')) + '</a>' +
+      '<div style="margin:6px 0;"><span class="net-dot" style="background:' + st[1] + '"></span> ' + escapeHtml(st[0]) + '</div>' +
+      (x.runs ? '<div class="field-hint">' + escapeHtml(x.role ? x.role.charAt(0).toUpperCase() + x.role.slice(1) : 'Account') + ' of ' + escapeHtml(x.runs) + '</div>' : '') +
+      (x.inLog ? '<div class="field-hint">In the log: ' + escapeHtml(x.statuses.map(function (s) { return (PIR_STATUS[s] || [s])[0]; }).join(', ')) + (x.removed ? ', removed ' + escapeHtml(pirFmtDate(x.removed)) : '') + '</div>' : '<div class="field-hint">Not in the log.</div>') +
+      (x.find ? '<div class="field-hint">Scanner find: ' + escapeHtml({ 'new': 'waiting for review in Found', confirmed: 'turned into a notice', dismissed: 'marked not piracy' }[x.find.status] || x.find.status) + '</div>' : '') +
+      (x.subs ? '<div class="field-hint">' + Number(x.subs).toLocaleString('en-IN') + ' members</div>' : '') +
+      (x.reasons && x.reasons.length ? '<ul class="pir-reasons">' + x.reasons.map(function (r) { return '<li>' + escapeHtml(r) + '</li>'; }).join('') + '</ul>' : '') +
+      '<div style="margin-top:8px;font-weight:600;">Linked with ' + links.length + '</div>' +
+      '<ul class="net-links">' + links.map(function (l) {
+        var o = byKey[l.a === x.key ? l.b : l.a]; if (!o) return '';
+        var kinds = Object.keys(l.kinds).map(function (k) { return NET_KIND[k] || k; }).join(', ');
+        return '<li><button type="button" class="linklike js-net-pick" data-key="' + escapeHtml(o.key) + '"><span class="net-dot" style="background:' + (NET_STATE[o.state] || ['', '#888'])[1] + '"></span>' + escapeHtml(netLabel(o)) + '</button>' +
+          '<div class="field-hint">' + escapeHtml(kinds) + (l.why ? ': ' + escapeHtml(l.why) : '') + (l.sample ? ' · <a href="' + escapeHtml(l.sample) + '" target="_blank" rel="noopener noreferrer">post</a>' : '') + '</div></li>';
+      }).join('') + '</ul>' +
+      (x.find && x.find.status === 'new' ? '<button type="button" class="btn btn-small" id="net-to-found" style="margin-top:8px;">Review it in Found</button>' : '');
+  }
+  function bindPiracyNetwork() {
+    var p = state.piracy, n = p.net;
+    var show = document.getElementById('net-show');
+    if (show) show.addEventListener('change', function () { n.show = show.value; n.layout = null; n.vb = null; render(); });
+    var rl = document.getElementById('net-reload');
+    if (rl) rl.addEventListener('click', function () { n.loaded = false; n.graph = null; n.vb = null; render(); });
+    var box = document.getElementById('net-box');
+    if (!box || !n.graph) return;
+    var vis = netVisible(n.graph, n.show);
+    if (!vis.nodes.length) { box.innerHTML = '<div class="field-hint" style="padding:16px;">Nothing to draw yet.</div>'; return; }
+    if (!n.layout) n.layout = netLayout(vis.nodes, vis.links);
+    var pos = n.layout;
+    var xs = vis.nodes.map(function (x) { return pos[x.key].x; }), ys = vis.nodes.map(function (x) { return pos[x.key].y; });
+    var minX = Math.min.apply(null, xs) - 40, minY = Math.min.apply(null, ys) - 30, w = Math.max.apply(null, xs) - minX + 40, h = Math.max.apply(null, ys) - minY + 30;
+    var vb = n.vb || [minX, minY, w, h];
+    var rad = function (x) { return 4 + Math.min(7, Math.log10((x.subs || 0) + 1) * 2); };
+    var kindOf = function (l) { return l.kinds.same ? 'same' : l.kinds.forward ? 'forward' : l.kinds.invite ? 'invite' : 'link'; };
+    box.innerHTML = '<svg id="net-svg" viewBox="' + vb.join(' ') + '" preserveAspectRatio="xMidYMid meet">' +
+      vis.links.map(function (l) { var a = pos[l.a], b = pos[l.b]; return '<line class="nl nl-' + kindOf(l) + '" data-a="' + escapeHtml(l.a) + '" data-b="' + escapeHtml(l.b) + '" x1="' + a.x.toFixed(1) + '" y1="' + a.y.toFixed(1) + '" x2="' + b.x.toFixed(1) + '" y2="' + b.y.toFixed(1) + '"/>'; }).join('') +
+      vis.nodes.map(function (x) {
+        var q = pos[x.key], r = rad(x), lab = x.state === 'suspect' || (x.state === 'pirate' && (x.near >= 2 || (x.subs || 0) >= 300));
+        return '<g class="nn nn-' + x.state + '" data-key="' + escapeHtml(x.key) + '" transform="translate(' + q.x.toFixed(1) + ' ' + q.y.toFixed(1) + ')">' +
+          '<circle r="' + r.toFixed(1) + '" fill="' + NET_STATE[x.state][1] + '"/>' +
+          (lab ? '<text x="' + (r + 3).toFixed(1) + '" y="3.5">' + escapeHtml(netLabel(x).slice(0, 22)) + '</text>' : '') +
+          '<title>' + escapeHtml(netLabel(x)) + '</title></g>';
+      }).join('') + '</svg>';
+    var svg = document.getElementById('net-svg');
+    var info = document.getElementById('net-info');
+    var byKey = {}; n.graph.nodes.forEach(function (x) { byKey[x.key] = x; });
+    function select(key, center) {
+      var x = byKey[key]; if (!x) return;
+      n.sel = key;
+      var near = {}; near[key] = 1;
+      n.graph.links.forEach(function (l) { if (l.a === key) near[l.b] = 1; if (l.b === key) near[l.a] = 1; });
+      svg.classList.add('has-sel');
+      svg.querySelectorAll('.nn').forEach(function (g) { var k = g.getAttribute('data-key'); g.classList.toggle('on', !!near[k]); g.classList.toggle('sel', k === key); });
+      svg.querySelectorAll('.nl').forEach(function (l) { l.classList.toggle('on', l.getAttribute('data-a') === key || l.getAttribute('data-b') === key); });
+      info.innerHTML = netInfoHtml(x, n.graph);
+      info.querySelectorAll('.js-net-pick').forEach(function (b) { b.addEventListener('click', function () { select(b.getAttribute('data-key'), true); }); });
+      var tf = document.getElementById('net-to-found');
+      if (tf) tf.addEventListener('click', function () { p.sub = 'found'; p.foundFilter = 'new'; render(); window.scrollTo(0, 0); });
+      if (center && pos[key]) { var zw = Math.min(vb[2], 320), zh = vb[3] * zw / vb[2]; vb = [pos[key].x - zw / 2, pos[key].y - zh / 2, zw, zh]; setVb(); }
+    }
+    function setVb() { n.vb = vb; svg.setAttribute('viewBox', vb.map(function (v) { return v.toFixed(1); }).join(' ')); }
+    // Pan (drag) and zoom (wheel, pinch). A tap without movement selects.
+    var pts = {}, start = null, moved = false;
+    function scale() { var r = svg.getBoundingClientRect(); return Math.max(vb[2] / r.width, vb[3] / r.height); }
+    function zoom(f, cx, cy) {
+      var r = svg.getBoundingClientRect(), s0 = scale();
+      var wx = vb[0] + (cx - r.left) * s0 + (vb[2] - r.width * s0) / 2, wy = vb[1] + (cy - r.top) * s0 + (vb[3] - r.height * s0) / 2;
+      var nw = Math.min(Math.max(vb[2] * f, 60), 6000), k = nw / vb[2];
+      vb = [wx - (wx - vb[0]) * k, wy - (wy - vb[1]) * k, nw, vb[3] * k]; setVb();
+    }
+    svg.addEventListener('wheel', function (e) { e.preventDefault(); zoom(e.deltaY > 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY); }, { passive: false });
+    svg.addEventListener('pointerdown', function (e) {
+      pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+      start = { vb: vb.slice(), x: e.clientX, y: e.clientY, d: null }; moved = false;
+      var ids = Object.keys(pts); if (ids.length === 2) { var a = pts[ids[0]], b = pts[ids[1]]; start.d = Math.hypot(a.x - b.x, a.y - b.y); }
+      svg.setPointerCapture(e.pointerId);
+    });
+    svg.addEventListener('pointermove', function (e) {
+      if (!pts[e.pointerId] || !start) return;
+      pts[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var ids = Object.keys(pts);
+      if (ids.length === 2 && start.d) {
+        var a = pts[ids[0]], b = pts[ids[1]], d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (d > 0) { vb = start.vb.slice(); zoom(start.d / d, (a.x + b.x) / 2, (a.y + b.y) / 2); }
+        moved = true; return;
+      }
+      var dx = e.clientX - start.x, dy = e.clientY - start.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+      if (moved) { var s0 = scale(); vb = [start.vb[0] - dx * s0, start.vb[1] - dy * s0, vb[2], vb[3]]; setVb(); }
+    });
+    function up(e) {
+      var wasTap = !moved && Object.keys(pts).length === 1;
+      delete pts[e.pointerId];
+      if (wasTap) {
+        var hit = document.elementFromPoint(e.clientX, e.clientY);
+        var g = hit && hit.closest ? hit.closest('.nn') : null;
+        if (g) select(g.getAttribute('data-key'), false);
+      }
+      if (!Object.keys(pts).length) start = null;
+    }
+    svg.addEventListener('pointerup', up);
+    svg.addEventListener('pointercancel', function (e) { delete pts[e.pointerId]; start = null; });
+    document.querySelectorAll('table .js-net-pick').forEach(function (b) {
+      b.addEventListener('click', function () { select(b.getAttribute('data-key'), true); box.scrollIntoView({ block: 'nearest' }); });
+    });
+    if (n.sel && byKey[n.sel]) select(n.sel, false);
+  }
+
   function loadPiracyAudit(older) {
     var a = state.piracy.audit;
     a.loading = true; a.error = null;
@@ -8326,6 +8522,7 @@
     if (p.sub === 'evidence') bindPiracyEvidence();
     if (p.sub === 'records') bindPiracyRecords();
     if (p.sub === 'activity') bindPiracyActivity();
+    if (p.sub === 'network') bindPiracyNetwork();
     var filter = document.getElementById('pir-filter');
     if (filter) filter.addEventListener('change', function () { p.filter = filter.value; p.famFocus = null; p.logLimit = 50; render(); });
     var search = document.getElementById('pir-search');

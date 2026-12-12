@@ -1767,3 +1767,42 @@ ALTER TABLE piracy_audit ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT ON piracy_audit TO service_role;
 GRANT USAGE, SELECT ON SEQUENCE piracy_audit_id_seq TO service_role;
 GRANT EXECUTE ON FUNCTION piracy_audit_verify() TO service_role;
+
+-- ---------------------------------------------------------------------------
+-- Piracy network graph (2026-12-12). The scanner (piracy-scanner/scanner.py)
+-- saves every Telegram channel it reads or sees linked, and every link between
+-- them (forwarded from, t.me link or @mention, invite link), so channels that
+-- never say "TAAI" still show up when known pirates point at them.
+-- /team > Piracy > Network reads both (team-piracy-graph.js).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS piracy_nodes (
+  key           TEXT PRIMARY KEY,          -- u:<username, lowercase> | tg:<channel id> | invite:<hash>
+  tg_id         TEXT,                      -- Telegram channel id when known (same id as t.me/c/<id>)
+  username      TEXT,
+  title         TEXT,
+  kind          TEXT,                      -- channel | group | invite
+  subscribers   INTEGER,
+  restricted    BOOLEAN NOT NULL DEFAULT FALSE,  -- Telegram blocked it (copyright etc.)
+  score         INTEGER,                   -- the scanner's content score when it was last read
+  reasons       JSONB NOT NULL DEFAULT '[]'::jsonb,
+  first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  read_at       TIMESTAMPTZ                -- last time its posts were read
+);
+CREATE INDEX IF NOT EXISTS piracy_nodes_tg_id ON piracy_nodes (tg_id);
+ALTER TABLE piracy_nodes ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_nodes TO service_role;
+
+CREATE TABLE IF NOT EXISTS piracy_edges (
+  src           TEXT NOT NULL,             -- node key of the channel the post is in
+  dst           TEXT NOT NULL,             -- node key it points to
+  kind          TEXT NOT NULL,             -- forward | link | invite
+  count         INTEGER NOT NULL DEFAULT 1,  -- posts with this link in the last read
+  sample        TEXT,                      -- one post showing it
+  first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (src, dst, kind)
+);
+CREATE INDEX IF NOT EXISTS piracy_edges_dst ON piracy_edges (dst);
+ALTER TABLE piracy_edges ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_edges TO service_role;

@@ -14,8 +14,15 @@ How it finds things
      searches the posts for the same terms and reads the latest posts.
   3. Following the trail: t.me links, @mentions, forwarded-from channels and
      invite links in matching posts are added to the queue (2 hops at most).
+  4. Network (2026-12-12): every channel it reads and every link between
+     channels (forwarded from, t.me link or @mention, invite) is saved to
+     piracy_nodes / piracy_edges. A channel linked with 2+ known pirates (the
+     takedown log, confirmed finds, earlier high scorers) scores even if it
+     never says TAAI, and each run first visits the unread channels known
+     pirates point at most.
 Each channel gets a score from what was found (name, file names, lesson
-titles, sale posts); only channels scoring MIN_SCORE or more are saved.
+titles, sale posts, pirate neighbours); only channels scoring MIN_SCORE or
+more are saved as finds.
 
 Rate limits: Telegram slows down accounts that do too much. The scanner caps
 lookups per run, sleeps between calls and stops for the day on a long
@@ -64,7 +71,9 @@ SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
 SESSION = os.environ.get("TG_SESSION", "").strip()
 
 MIN_SCORE = 4
-MAX_RESOLVES = 60          # username lookups per run (Telegram limits these)
+MAX_RESOLVES = 80          # username lookups per run (Telegram limits these)
+MAX_FRONTIER = 25          # of those, for unread channels that known pirates link to
+RECHECK_BLOCKED_DAYS = 7   # channels Telegram blocked: look them up again only this often
 MAX_CHANNELS = 120         # channels whose posts are read per run
 POSTS_PER_SEARCH = 30
 RECENT_POSTS = 60
@@ -148,6 +157,37 @@ def taken_down(ch):
         getattr(r, "platform", "") == "all" for r in (getattr(ch, "restriction_reason", None) or []))
 
 
+def key_of(ch):
+    """Graph key of a channel: its username if it has one, else its id."""
+    uname = getattr(ch, "username", None)
+    if not uname and getattr(ch, "usernames", None):
+        uname = next((u.username for u in ch.usernames if u.active), None)
+    return ("u:" + uname.lower()) if uname else ("tg:" + str(ch.id))
+
+
+def key_of_name(name):
+    """Graph key of something found in a post: a username or an invite."""
+    if name.startswith("+"):
+        return "invite:" + name[1:]
+    if name.lower().startswith("joinchat/"):
+        return "invite:" + name.split("/", 1)[1]
+    return "u:" + name.lower()
+
+
+LINK_KEY_RE = re.compile(r"^https?://t\.me/(?:(c)/(\d+)|\+([\w-]+)|joinchat/([\w-]+)|(?:s/)?([A-Za-z0-9_]{5,32}))", re.I)
+
+
+def key_of_link(link):
+    m = LINK_KEY_RE.match((link or "").strip())
+    if not m:
+        return None
+    if m.group(1):
+        return "tg:" + m.group(2)
+    if m.group(3) or m.group(4):
+        return "invite:" + (m.group(3) or m.group(4))
+    return "u:" + m.group(5).lower()
+
+
 def links_in(message):
     found = set()
     text = message.message or ""
@@ -207,6 +247,43 @@ class Supabase:
         if r.status_code >= 300:
             print("save failed", r.status_code, r.text[:300], file=sys.stderr)
             sys.exit(1)
+
+    def all_rows(self, table, select):
+        """Every row of a table (PostgREST returns at most 1,000 per call); [] if missing."""
+        out, start = [], 0
+        while True:
+            try:
+                r = self.http.get("/" + table, params={"select": select}, headers={"Range": f"{start}-{start + 999}"})
+            except Exception:
+                return out
+            if r.status_code >= 300:
+                return out
+            rows = r.json()
+            out += rows
+            if len(rows) < 1000:
+                return out
+            start += 1000
+
+    def save_graph(self, nodes, edges):
+        """Upsert nodes and edges, grouped by their columns (a bulk upsert sets
+        a missing column to null, which would wipe a title we already have)."""
+        def upsert(table, rows, conflict):
+            groups = {}
+            for row in rows:
+                groups.setdefault(tuple(sorted(row)), []).append(row)
+            for group in groups.values():
+                for i in range(0, len(group), 500):
+                    r = self.http.post("/" + table, params={"on_conflict": conflict}, content=json.dumps(group[i:i + 500]),
+                                       headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+                    if r.status_code >= 300:
+                        print(f"{table} not saved ({r.status_code}): run the network SQL in supabase/schema.sql")
+                        return False
+            return True
+        try:
+            if upsert("piracy_nodes", list(nodes.values()), "key"):
+                upsert("piracy_edges", list(edges.values()), "src,dst,kind")
+        except Exception as e:
+            print("network not saved:", type(e).__name__)
 
     def save_run(self, row):
         """One row per run with per-term numbers, for /team's search-term stats."""
@@ -281,11 +358,73 @@ async def scan():
     chan_terms = {}
     post_searches = 0
 
+    # Network: what earlier runs saw, plus who we already know is a pirate.
+    now_iso = datetime.now(timezone.utc).isoformat()
+    old_nodes = {n["key"]: n for n in db.all_rows("piracy_nodes", "key,tg_id,username,restricted,score,read_at,last_seen_at")}
+    alias = {"tg:" + n["tg_id"]: k for k, n in old_nodes.items() if n.get("tg_id") and k != "tg:" + n["tg_id"]}
+    canon = lambda k: alias.get(k, k)
+    old_edges = db.all_rows("piracy_edges", "src,dst,kind")
+    pirates = set()
+    for row in db.all_rows("piracy_reports", "link"):
+        k = key_of_link(row.get("link"))
+        if k:
+            pirates.add(canon(k))
+    cleared = set()       # finds the team marked "Not piracy": never a known pirate
+    for row in db.all_rows("piracy_candidates", "link,status"):
+        k = key_of_link(row.get("link"))
+        if k and row.get("status") == "confirmed":
+            pirates.add(canon(k))
+        elif k and row.get("status") == "dismissed":
+            cleared.add(canon(k))
+    for k, n in old_nodes.items():
+        if (n.get("score") or 0) >= MIN_SCORE and not n.get("restricted"):
+            pirates.add(k)
+    own = {"u:" + u for u in OWN_USERNAMES}
+    pirates -= own | cleared
+    neighbours = {}       # key -> set of keys it is linked with (either way)
+    fwd_pairs = set()     # (a, b) where one forwarded posts of the other
+
+    def link_up(a, b, kind):
+        neighbours.setdefault(a, set()).add(b)
+        neighbours.setdefault(b, set()).add(a)
+        if kind == "forward":
+            fwd_pairs.add((a, b)); fwd_pairs.add((b, a))
+
+    for e in old_edges:
+        link_up(canon(e["src"]), canon(e["dst"]), e["kind"])
+    nodes = {}            # key -> row to save
+    edges = {}            # (src, dst, kind) -> row to save
+    print(f"network: {len(old_nodes)} channels, {len(old_edges)} links, {len(pirates)} known pirates")
+
+    def note_node(key, **cols):
+        if key in own:
+            return
+        row = nodes.setdefault(key, {"key": key})
+        row.update({k: v for k, v in cols.items() if v is not None})
+        row["last_seen_at"] = now_iso
+
+    def note_edge(src, dst, kind, sample):
+        src, dst = canon(src), canon(dst)
+        if src == dst or src in own or dst in own:
+            return
+        e = edges.get((src, dst, kind))
+        if e:
+            e["count"] += 1
+        else:
+            edges[(src, dst, kind)] = {"src": src, "dst": dst, "kind": kind, "count": 1, "sample": sample, "last_seen_at": now_iso}
+        if dst not in nodes and dst not in old_nodes:
+            note_node(dst)
+        link_up(src, dst, kind)
+
     def enqueue(ch, depth, via):
         if not isinstance(ch, types.Channel) or ch.id in seen_ids:
             return
-        if (getattr(ch, "username", None) or "").lower() in OWN_USERNAMES or taken_down(ch):
+        if (getattr(ch, "username", None) or "").lower() in OWN_USERNAMES:
             seen_ids.add(ch.id)
+            return
+        if taken_down(ch):
+            seen_ids.add(ch.id)
+            note_node(key_of(ch), tg_id=str(ch.id), username=getattr(ch, "username", None), title=ch.title, restricted=True)
             return
         seen_ids.add(ch.id)
         queue.append((ch, depth, via))
@@ -354,9 +493,44 @@ async def scan():
                     post_hits.setdefault(peer.channel_id, []).append(m)
         print(f"public post searches used: {post_searches}")
 
-        # Channels already known (takedown log, earlier finds)
-        for name in sorted(db.known_usernames()):
+        # Channels already known (takedown log, earlier finds). Ones Telegram
+        # already blocked are looked up again only once a week.
+        def recently_blocked(name):
+            n = old_nodes.get("u:" + name.lower())
+            if not n or not n.get("restricted"):
+                return False
+            try:
+                seen = datetime.fromisoformat(str(n.get("last_seen_at")).replace("Z", "+00:00"))
+                return (datetime.now(timezone.utc) - seen).days < RECHECK_BLOCKED_DAYS
+            except Exception:
+                return False
+        known = sorted(n for n in db.known_usernames() if not recently_blocked(n))
+        # A different part of a long list each day; leaves lookups for the
+        # frontier and for following links found while reading.
+        random.shuffle(known)
+        for name in known[:MAX_RESOLVES - MAX_FRONTIER - 15]:
             await resolve(name, 0, "already in the log")
+
+        # Network frontier: public channels known pirates link to that haven't
+        # been read in 3 days, most pirate links first.
+        def unread(k):
+            n = old_nodes.get(k)
+            if not n or not n.get("read_at"):
+                return True
+            try:
+                return (datetime.now(timezone.utc) - datetime.fromisoformat(str(n["read_at"]).replace("Z", "+00:00"))).days >= 3
+            except Exception:
+                return True
+        frontier = []
+        for k, nb in neighbours.items():
+            if not k.startswith("u:") or k in pirates or k in own or (old_nodes.get(k) or {}).get("restricted") or not unread(k):
+                continue
+            hits = len(nb & pirates)
+            if hits:
+                frontier.append((-hits, k))
+        frontier.sort()
+        for _, k in frontier[:MAX_FRONTIER]:
+            await resolve(k[2:], 1, "linked with known pirates")
 
         # 2 + 3. Read posts, follow the trail
         read = 0
@@ -402,6 +576,25 @@ async def scan():
 
             msgs.extend(post_hits.get(ch.id, []))
             uniq = {m.id: m for m in msgs if m}
+            me = key_of(ch)
+            alias["tg:" + str(ch.id)] = me
+            # Network: every link in every post read, matching or not.
+            other_trail = set()
+            for m in uniq.values():
+                sample = f"{link}/{m.id}"
+                for name in links_in(m):
+                    note_edge(me, key_of_name(name), "invite" if name.startswith("+") or name.lower().startswith("joinchat/") else "link", sample)
+                    other_trail.add(name)
+                fid = getattr(getattr(m, "fwd_from", None), "from_id", None)
+                if isinstance(fid, types.PeerChannel):
+                    src = getattr(getattr(m, "forward", None), "chat", None)  # cached with the messages: no extra call
+                    if isinstance(src, types.Channel):
+                        note_node(key_of(src), tg_id=str(src.id), username=getattr(src, "username", None), title=src.title)
+                        note_edge(me, key_of(src), "forward", sample)
+                        if depth < MAX_DEPTH:
+                            enqueue(src, depth + 1, "forwarded into " + link)
+                    else:
+                        note_edge(me, "tg:" + str(fid.channel_id), "forward", sample)
             trail = set()
             hit_courses = set()
             for m in uniq.values():
@@ -444,8 +637,19 @@ async def scan():
                 score += 2
             if depth > 0:
                 score += 1
+            # Pirate neighbours: linked (either way) with channels we know are
+            # pirates. 2 points each, at most 6, so it takes 2 to make a find
+            # on its own; forwarding to or from a pirate adds 1.
+            near = sorted(x for x in neighbours.get(me, set()) if x in pirates and x != me)
+            if near:
+                score += min(6, 2 * len(near)) + (1 if any((me, x) in fwd_pairs for x in near) else 0)
+                shown = ", ".join(("@" + x[2:]) if x.startswith("u:") else x for x in near[:4])
+                reasons.append(f"Linked with {len(near)} known pirate channel{'s' if len(near) > 1 else ''}: {shown}")
+            note_node(me, tg_id=str(ch.id), username=uname, title=title, kind="channel" if ch.broadcast else "group",
+                      subscribers=subs, restricted=False, score=score, reasons=list(dict.fromkeys(reasons))[:8], read_at=now_iso)
 
-            if score >= MIN_SCORE:
+            if score >= MIN_SCORE and me not in cleared:
+                pirates.add(me)
                 reasons = list(dict.fromkeys(reasons))
                 found[link] = {
                     "link": link, "kind": "channel" if ch.broadcast else "group", "title": title, "username": uname,
@@ -455,7 +659,7 @@ async def scan():
                     "last_seen_at": datetime.now(timezone.utc).isoformat(),
                 }
                 if depth < MAX_DEPTH:
-                    for name in trail:
+                    for name in list(trail) + sorted(other_trail - trail):
                         await resolve(name, depth + 1, "linked from " + link)
 
         # Invite links seen in matching posts: peek without joining
@@ -470,6 +674,7 @@ async def scan():
                 continue
             title = getattr(inv, "title", None) or getattr(getattr(inv, "chat", None), "title", "") or ""
             subs = getattr(inv, "participants_count", None)
+            note_node("invite:" + h, title=title or None, kind="invite", subscribers=subs)
             score = (5 if mentions_taai(title) else 0) + (4 if mentions_manoj(title) else 0) + (2 if course_hits(title) else 0) + 1
             if score >= MIN_SCORE:
                 link = "https://t.me/+" + h
@@ -483,6 +688,7 @@ async def scan():
         print(str(e))
     finally:
         db.save(list(found.values()))
+        db.save_graph(nodes, edges)
         for row in found.values():
             for t in row.get("matched_terms") or []:
                 if t in term_stats:
@@ -492,7 +698,8 @@ async def scan():
             "post_searches": post_searches, "term_stats": term_stats,
         })
         await client.disconnect()
-    print(f"done in {int(time.time() - started)}s: {len(found)} candidates, {resolves} lookups, {post_searches} post searches")
+    print(f"done in {int(time.time() - started)}s: {len(found)} candidates, {resolves} lookups, {post_searches} post searches, "
+          f"network +{len(nodes)} channels / {len(edges)} links saved")
 
 
 if __name__ == "__main__":
