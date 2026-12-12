@@ -96,6 +96,22 @@ MAX_FRONTIER = 25          # of those, for unread channels that known pirates li
 RECHECK_BLOCKED_DAYS = 7   # channels Telegram blocked: look them up again only this often
 MAX_CHANNELS = 120         # channels whose posts are read per run
 POSTS_PER_SEARCH = 30
+# Inside a suspicious chat (known pirate, hub, or anything already scoring),
+# every search term is used, plus these file-name words (2026-12-13): TAAI
+# files are often posted with no TAAI wording at all, and whatever they bring
+# up is matched against the file fingerprints and TAAI evidence as usual.
+FILE_TERMS = ["Lecture", "Linear Algebra", "Probability", "Calculus", "Machine Learning", "Data Structures"]
+# Learned terms (2026-12-13, piracy_learned_terms): distinctive file names and
+# hashtags of TAAI posts in CONFIRMED pirate chats (takedown log or marked
+# confirmed), searched inside suspicious chats on later runs. A term that
+# finds nothing for RETIRE_AFTER runs in a row retires itself.
+MAX_LEARNED_USED = 12
+MAX_LEARN_PER_RUN = 10
+RETIRE_AFTER = 6
+GENERIC_WORDS = set("""lecture lec lectures part class classes video videos session sessions chapter unit module day week
+pdf notes note mp4 mkv full complete course courses free new hd final revision one shot oneshot crash batch live
+gate da ds ai ml cse cs it 2024 2025 2026 2027 2028 and the of for in on with by to a an by l q qs question questions
+practice test tests quiz quizzes solution solutions dpp assignment assignments problem problems pyq pyqs""".split())
 RECENT_POSTS = 60
 DEEP_POSTS = 1000          # posts checked file by file in hubs and known pirates
 MAX_DEEP = 12              # channels read that deeply per run
@@ -285,6 +301,30 @@ def links_in(message):
     return {f for f in found if f.lower() not in SKIP_USERNAMES}
 
 
+def learnable_terms(fname, text):
+    """Distinctive search terms from a TAAI post's file name and hashtags."""
+    out = []
+    if fname:
+        base = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", fname)
+        base = re.sub(r"@\w+|https?://\S+|t\.me/\S+|\[[^\]]*\]|\([^)]*\)", " ", base)
+        base = re.sub(r"[_.\-–|+]+", " ", base)
+        base = re.sub(r"^\s*(l|lec|lecture|part|day|class)?\s*\d+\s*", "", base, flags=re.I)
+        base = re.sub(r"\s+", " ", base).strip()
+        words = base.split()
+        if 2 <= len(words) <= 8 and 8 <= len(base) <= 60:
+            out.append(base)
+    for tag in re.findall(r"#(\w{4,40})", text or ""):
+        t = re.sub(r"_+", " ", tag).strip()
+        if mentions_taai(t) or mentions_manoj(t) or course_hits(t):
+            out.append(t)
+    keep = []
+    for t in out:
+        words = [w for w in re.findall(r"[a-z0-9]+", t.lower())]
+        if any(len(w) >= 4 and w not in GENERIC_WORDS and not w.isdigit() for w in words):
+            keep.append(t)
+    return keep
+
+
 class Supabase:
     def __init__(self):
         self.http = httpx.Client(
@@ -302,6 +342,22 @@ class Supabase:
             return terms or DEFAULT_TERMS
         except Exception:
             return DEFAULT_TERMS
+
+    def learned_terms(self):
+        """Active learned terms, most useful first; [] if the table isn't there yet."""
+        try:
+            r = self.http.get("/piracy_learned_terms", params={"select": "*", "order": "hits.desc,learned_at.desc", "limit": "500"})
+            return r.json() if r.status_code == 200 else None
+        except Exception:
+            return None
+
+    def save_learned_terms(self, rows):
+        if not rows:
+            return
+        r = self.http.post("/piracy_learned_terms", params={"on_conflict": "term"}, content=json.dumps(rows),
+                           headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+        if r.status_code >= 300:
+            print("learned terms not saved:", r.status_code, r.text[:200], file=sys.stderr)
 
     def known_usernames(self):
         """Public channels already in the takedown log or already found: crawl them again."""
@@ -533,6 +589,11 @@ async def scan():
     # name = channels returned by name search, posts = posts returned by the
     # all-public-posts search, inside = posts found when searching inside a
     # channel. chan_terms = every term that surfaced or matched each channel.
+    learned_rows = db.learned_terms()
+    learned_all = {r["term"].lower(): r for r in (learned_rows or [])}
+    learned_use = [r["term"] for r in (learned_rows or []) if r.get("status") == "active"][:MAX_LEARNED_USED]
+    known_terms = {t.lower() for t in terms} | set(learned_all) | {t.lower() for t in FILE_TERMS}
+    new_terms = {}        # term (lowercase) -> row learned this run
     term_stats = {t: {"name": 0, "posts": 0, "inside": 0, "finds": 0} for t in terms}
     chan_terms = {}
     post_searches = 0
@@ -558,6 +619,7 @@ async def scan():
             pirates.add(canon(k))
         elif k and row.get("status") == "dismissed":
             cleared.add(canon(k))
+    confirmed = set(pirates)  # log + marked confirmed: the only chats terms are learned from
     # Earlier high scorers count only with TAAI evidence: links alone spread
     # into other brands' piracy (the first network run, 2026-12-12).
     for k, n in old_nodes.items():
@@ -565,6 +627,7 @@ async def scan():
             pirates.add(k)
     own = {"u:" + u for u in OWN_USERNAMES}
     pirates -= own | cleared
+    confirmed -= own | cleared
     neighbours = {}       # key -> set of keys it is linked with (either way)
     fwd_pairs = set()     # (a, b) where one forwarded posts of the other
     posted_in = {}        # person key -> channels they uploaded or posted files in
@@ -779,12 +842,6 @@ async def scan():
 
             msgs = []
             try:
-                for term in terms[:8]:
-                    batch = await call(client.get_messages, ch, limit=POSTS_PER_SEARCH, search=term)
-                    msgs.extend(batch or [])
-                    if batch:
-                        term_stats[term]["inside"] += len(batch)
-                        chan_terms.setdefault(ch.id, set()).add(term)
                 recent = await call(client.get_messages, ch, limit=RECENT_POSTS)
                 msgs.extend(recent or [])
                 # A hub (several coaching brands' courses) or a known pirate:
@@ -795,6 +852,18 @@ async def scan():
                 hub = len(brands) >= 3  # noqa: F841 (read below)
                 if hub:
                     reasons.append("Piracy hub: shares courses from " + ", ".join(sorted(brands)[:5]))
+                # Search inside the chat: the first 8 terms everywhere; in a
+                # suspicious chat every term, file-name words and learned terms.
+                suspicious = hub or key_of(ch) in pirates or score > 0
+                inside_terms = (terms + FILE_TERMS + learned_use) if suspicious else terms[:8]
+                for term in dict.fromkeys(inside_terms):
+                    batch = await call(client.get_messages, ch, limit=POSTS_PER_SEARCH, search=term)
+                    msgs.extend(batch or [])
+                    st = term_stats.setdefault(term, {"name": 0, "posts": 0, "inside": 0, "finds": 0, "searched": 0})
+                    st["searched"] = st.get("searched", 0) + 1
+                    if batch:
+                        st["inside"] += len(batch)
+                        chan_terms.setdefault(ch.id, set()).add(term)
                 if (hub or key_of(ch) in pirates or score > 0) and deep_reads < MAX_DEEP:
                     deep_reads += 1
                     deep = await call(client.get_messages, ch, limit=DEEP_POSTS, wait_time=1)
@@ -888,6 +957,13 @@ async def scan():
                     new_fps[size] = {"size_bytes": size, "name": fname[:200], "duration_s": int(getattr(m.file, "duration", 0) or 0) or None,
                                      "sample": f"{link}/{m.id}"}
                     fps[size] = fname[:200]  # later posts in this run match it too
+                # Learn search terms: only from TAAI posts in confirmed pirate chats.
+                if me in confirmed and (taai or lyst or fp is not None) and len(new_terms) < MAX_LEARN_PER_RUN:
+                    for t in learnable_terms(fname, text):
+                        if t.lower() not in known_terms and len(new_terms) < MAX_LEARN_PER_RUN:
+                            known_terms.add(t.lower())
+                            new_terms[t.lower()] = {"term": t, "source": f"{link}/{m.id}", "kind": "hashtag" if "#" + t.replace(" ", "_") in text else "file",
+                                                    "learned_at": now_iso, "status": "active", "hits": 0, "runs_without_hit": 0}
                 if (taai or lyst or fp is not None) and m.file and getattr(m.document, "thumbs", None) and len(thumbs) < MAX_THUMBS:
                     thumbs.append((m, me, f"{link}/{m.id}"))
                 if taai or lyst or fp is not None or (hits and (score > 0 or len(hits) > 1)):
@@ -1086,6 +1162,26 @@ async def scan():
             for t in row.get("matched_terms") or []:
                 if t in term_stats:
                     term_stats[t]["finds"] += 1
+        # Learned terms: new ones, plus hit counts of the ones searched this
+        # run; a term that found nothing RETIRE_AFTER runs in a row retires.
+        if learned_rows is not None:
+            upd = list(new_terms.values())
+            for t in learned_use:
+                st = term_stats.get(t) or {}
+                if not st.get("searched"):
+                    continue  # no suspicious chat this run: says nothing about the term
+                old = learned_all[t.lower()]
+                hit = (st.get("inside") or 0) > 0
+                miss = 0 if hit else (old.get("runs_without_hit") or 0) + 1
+                upd.append({"term": old["term"], "source": old.get("source"), "kind": old.get("kind"), "learned_at": old.get("learned_at"),
+                            "hits": (old.get("hits") or 0) + (st.get("inside") or 0), "runs_without_hit": miss,
+                            "last_hit_at": now_iso if hit else old.get("last_hit_at"),
+                            "status": "retired" if miss >= RETIRE_AFTER else old.get("status", "active")})
+            db.save_learned_terms(upd)
+            if new_terms:
+                print("learned terms:", ", ".join(r["term"] for r in new_terms.values()))
+        elif new_terms:
+            print(f"{len(new_terms)} terms could be learned, but piracy_learned_terms doesn't exist yet (run its SQL)")
         db.save_run({
             "duration_s": int(time.time() - started), "candidates": len(found), "lookups": resolves,
             "post_searches": post_searches, "term_stats": term_stats,
