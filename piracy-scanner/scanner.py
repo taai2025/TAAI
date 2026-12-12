@@ -81,6 +81,17 @@ RECHECK_BLOCKED_DAYS = 7   # channels Telegram blocked: look them up again only 
 MAX_CHANNELS = 120         # channels whose posts are read per run
 POSTS_PER_SEARCH = 30
 RECENT_POSTS = 60
+DEEP_POSTS = 1000          # posts checked file by file in hubs and known pirates
+MAX_DEEP = 12              # channels read that deeply per run
+FP_MIN_BYTES = 1_000_000   # files smaller than this are too common to fingerprint
+
+# Other coaching brands: a channel sharing several of them is a piracy hub,
+# where TAAI files can sit renamed among everyone else's.
+OTHER_BRANDS = ["unacademy", "physics wallah", "physicswallah", "pw skills", "gate wallah", "go classes", "goclasses",
+                "applied roots", "appliedroots", "made easy", "ace academy", "byjus", "byju's", "scaler", "parakram",
+                "knowledge gate", "ravindrababu", "ravula", "the gate academy", "gateforum", "testbook", "eckovation",
+                "coding ninjas", "codingninjas", "geeksforgeeks", "gfg", "campusx", "krish naik", "ineuron", "upgrad",
+                "great learning", "simplilearn", "edureka", "udemy", "coursera", "pw gate", "kreatryx", "ies master"]
 MAX_DEPTH = 2
 PAUSE = (1.5, 3.5)         # seconds between Telegram calls
 MAX_POST_SEARCHES = 5      # "search public posts" per run (the account gets 10 free a day; leave 5 for manual use)
@@ -289,6 +300,27 @@ class Supabase:
         except Exception as e:
             print("network not saved:", type(e).__name__)
 
+    def fingerprints(self):
+        """Exact sizes (bytes) of files known to be TAAI's; {} if the table is missing."""
+        out = {}
+        for row in self.all_rows("piracy_fingerprints", "size_bytes,name"):
+            try:
+                out[int(row["size_bytes"])] = row.get("name") or ""
+            except Exception:
+                pass
+        return out
+
+    def save_fingerprints(self, rows):
+        if not rows:
+            return
+        try:
+            r = self.http.post("/piracy_fingerprints", params={"on_conflict": "size_bytes"}, content=json.dumps(rows),
+                               headers={"Prefer": "resolution=ignore-duplicates,return=minimal"})
+            if r.status_code >= 300:
+                print("fingerprints not saved: run the piracy_fingerprints SQL")
+        except Exception:
+            print("fingerprints not saved")
+
     def save_run(self, row):
         """One row per run with per-term numbers, for /team's search-term stats."""
         try:
@@ -402,6 +434,10 @@ async def scan():
 
     for e in old_edges:
         link_up(canon(e["src"]), canon(e["dst"]), e["kind"])
+    fps = db.fingerprints()   # size in bytes -> file name it was learned from
+    new_fps = {}
+    deep_reads = 0
+    print(f"fingerprints: {len(fps)} known TAAI files")
     nodes = {}            # key -> row to save
     edges = {}            # (src, dst, kind) -> row to save
     print(f"network: {len(old_nodes)} channels, {len(old_edges)} links, {len(pirates)} known pirates")
@@ -595,6 +631,18 @@ async def scan():
                         chan_terms.setdefault(ch.id, set()).add(term)
                 recent = await call(client.get_messages, ch, limit=RECENT_POSTS)
                 msgs.extend(recent or [])
+                # A hub (several coaching brands' courses) or a known pirate:
+                # check its last DEEP_POSTS posts file by file, so a renamed
+                # TAAI video buried among other brands' courses is still found.
+                brands = {b for m in (recent or []) for b in OTHER_BRANDS
+                          if b in norm((m.message or "") + " " + ((m.file.name if m.file and m.file.name else "") or ""))}
+                hub = len(brands) >= 3
+                if hub:
+                    reasons.append("Piracy hub: shares courses from " + ", ".join(sorted(brands)[:5]))
+                if (hub or key_of(ch) in pirates or score > 0) and deep_reads < MAX_DEEP:
+                    deep_reads += 1
+                    deep = await call(client.get_messages, ch, limit=DEEP_POSTS, wait_time=1)
+                    msgs.extend(deep or [])
             except Stop:
                 raise
             except (errors.ChannelPrivateError, errors.ChatAdminRequiredError):
@@ -626,7 +674,9 @@ async def scan():
                 if isinstance(sid, types.PeerUser):
                     blob = (m.message or "") + " " + ((m.file.name if m.file and m.file.name else "") or "")
                     hits = course_hits(blob)
-                    taai_post = mentions_taai(blob) or mentions_manoj(blob) or "lyst" in blob.lower() or (hits and (score > 0 or len(hits) > 1))
+                    fsize = (m.file.size or 0) if m.file else 0
+                    taai_post = (mentions_taai(blob) or mentions_manoj(blob) or "lyst" in blob.lower() or (hits and (score > 0 or len(hits) > 1))
+                                 or (fsize >= FP_MIN_BYTES and fsize in fps))
                     # A TAAI file, or a sale post: not someone merely talking about TAAI.
                     sells = re.search(r"(₹|rs\.?|inr)\s?\d|\bfee\b|\bprice\b|\bdm\b|25k", m.message or "", re.I)
                     upload = taai_post and (m.file or sells)
@@ -653,7 +703,16 @@ async def scan():
                 taai = mentions_taai(blob) or mentions_manoj(blob)
                 hits = course_hits(blob)
                 lyst = "lyst" in fname.lower()
-                if taai or lyst or (hits and (score > 0 or len(hits) > 1)):
+                size = (m.file.size or 0) if m.file else 0
+                fp = fps.get(size) if size >= FP_MIN_BYTES else None
+                if fp is not None:
+                    reasons.append("Same file as a TAAI file seen before" + (f" ({fp[:60]})" if fp else "") + ", even if renamed")
+                # Learn: a file whose NAME is clearly TAAI's (not just a caption).
+                if size >= FP_MIN_BYTES and fp is None and (lyst or mentions_taai(fname) or course_hits(fname)):
+                    new_fps[size] = {"size_bytes": size, "name": fname[:200], "duration_s": int(getattr(m.file, "duration", 0) or 0) or None,
+                                     "sample": f"{link}/{m.id}"}
+                    fps[size] = fname[:200]  # later posts in this run match it too
+                if taai or lyst or fp is not None or (hits and (score > 0 or len(hits) > 1)):
                     if len(samples) < 6:
                         samples.append(f"{link}/{m.id}")
                     if fname and len(files) < 6:
@@ -680,6 +739,8 @@ async def scan():
                 score += 3
             if any(r.startswith("Learnyst") for r in reasons):
                 score += 4
+            if any(r.startswith("Same file as a TAAI file") for r in reasons):
+                score += 6
             if hit_courses:
                 score += min(6, 2 * len(hit_courses)); reasons.append("TAAI course or lesson titles: " + ", ".join(sorted(hit_courses)[:4]))
             if any(r.startswith("Sale") for r in reasons):
@@ -745,6 +806,7 @@ async def scan():
     finally:
         db.save(list(found.values()))
         db.save_graph(nodes, edges)
+        db.save_fingerprints(list(new_fps.values()))
         for row in found.values():
             for t in row.get("matched_terms") or []:
                 if t in term_stats:
@@ -755,7 +817,7 @@ async def scan():
         })
         await client.disconnect()
     print(f"done in {int(time.time() - started)}s: {len(found)} candidates, {resolves} lookups, {post_searches} post searches, "
-          f"network +{len(nodes)} channels / {len(edges)} links saved")
+          f"network +{len(nodes)} channels / {len(edges)} links saved, {deep_reads} read deeply, {len(new_fps)} new fingerprints")
 
 
 if __name__ == "__main__":

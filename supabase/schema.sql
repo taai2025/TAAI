@@ -1806,3 +1806,17 @@ CREATE TABLE IF NOT EXISTS piracy_edges (
 CREATE INDEX IF NOT EXISTS piracy_edges_dst ON piracy_edges (dst);
 ALTER TABLE piracy_edges ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_edges TO service_role;
+
+-- Piracy file fingerprints (2026-12-12). Exact sizes of files known to be
+-- TAAI's: learned by the scanner from files whose name is clearly TAAI's
+-- (Learnyst "lyst…" names, TAAI or lesson titles). A file of the same size
+-- anywhere (a renamed video in a multi-course hub) counts as TAAI content.
+CREATE TABLE IF NOT EXISTS piracy_fingerprints (
+  size_bytes  BIGINT PRIMARY KEY,
+  name        TEXT,
+  duration_s  INTEGER,
+  sample      TEXT,                -- the post it was learned from
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE piracy_fingerprints ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_fingerprints TO service_role;
