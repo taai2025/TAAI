@@ -14,12 +14,19 @@
 // upload-piracy-evidence.mjs does (SHA-256 checked against Drive's own).
 // Private posts (t.me/c/...) can't be shown on Telegram's public page: only
 // their JSON record is stored. A post already deleted gets the record only.
+//
+// Then (2026-12-13) the links waiting in piracy_capture_queue: "Capture now"
+// in /team > Piracy > Evidence, and links a "Still up?" check found still up.
+// Each public post or channel page that is still up is screenshotted under
+// "Requested captures/" with a banner (link, time, and for a still-up link how
+// many days after the notice), filed under its report.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { chromium } from 'playwright';
 import { getSupabase } from '../netlify/functions/lib/supabase.js';
 import { driveConfigured } from './lib/gdrive.mjs';
 import { putEvidenceInDrive, saveFingerprintsToDrive } from './lib/evidence-drive.mjs';
+import { checkTgLink, tgLinkType } from '../netlify/functions/lib/piracy.js';
 
 const BUCKET = 'piracy-evidence';
 const FOLDER = 'Auto captures';
@@ -32,10 +39,17 @@ if (!DRY && !driveConfigured()) {
   process.exit(1);
 }
 const s = getSupabase();
-const { data: todo, error } = await s.from('piracy_captures').select('*').is('screenshot_path', null)
-  .order('captured_at', { ascending: true }).limit(LIMIT);
-if (error) { console.error('piracy_captures:', error.message, '(run its SQL in supabase/schema.sql)'); process.exit(1); }
-if (!todo.length) { console.log('nothing new to capture'); process.exit(0); }
+let todo = [], queue = [];
+{
+  const { data, error } = await s.from('piracy_captures').select('*').is('screenshot_path', null)
+    .order('captured_at', { ascending: true }).limit(LIMIT);
+  if (error) console.warn('piracy_captures:', error.message, '(run its SQL in supabase/schema.sql)');
+  else todo = data;
+  const q = await s.from('piracy_capture_queue').select('*').is('done_at', null).order('requested_at', { ascending: true }).limit(LIMIT);
+  if (q.error) console.warn('piracy_capture_queue:', q.error.message, '(run its SQL in supabase/schema.sql)');
+  else queue = q.data;
+}
+if (!todo.length && !queue.length) { console.log('nothing new to capture'); process.exit(0); }
 
 let manifest = { files: [] };
 {
@@ -54,13 +68,13 @@ const ist = (d) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', 
 const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 const mb = (n) => (n ? (n / 1048576).toFixed(1) + ' MB' : '');
 
-async function store(path, buf, type, c, what) {
+async function store(path, buf, type, c, what, extra) {
   if (have.has(path)) return false;
-  const entry = {
+  const entry = Object.assign({
     path, sha256: crypto.createHash('sha256').update(buf).digest('hex'), bytes: buf.length, type,
     captured_on: day, network: FOLDER, target: c.channel_title || c.channel_link, links: [c.post_link, c.channel_link].join(' '),
     what, uploaded_at: new Date().toISOString(),
-  };
+  }, extra || {});
   if (DRY) { console.log('would store', path, entry.sha256.slice(0, 12)); return true; }
   if (await putEvidenceInDrive(entry, buf) === 'conflict') return false;
   manifest.files.push(entry); have.add(path);
@@ -114,8 +128,47 @@ try {
     if (await store(base + '.json', Buffer.from(recText), 'application/json', c, 'Saved record: ' + desc + '. Record SHA-256 ' + c.record_sha256)) records++;
     if (!DRY) await s.from('piracy_captures').update({ screenshot_path: status }).eq('post_link', c.post_link);
   }
+  // ── Requested captures (the queue).
+  for (const q of queue) {
+    const type = tgLinkType(q.link);
+    let result = 'failed', path = null;
+    if (type === 'private') result = 'private';
+    else {
+      const chk = await checkTgLink(q.link, null, 15000);
+      if (chk.status === 'removed') result = 'gone';
+      else if (chk.status === 'up' || chk.status === 'moved') {
+        try {
+          const url = type === 'message' ? q.link + '?embed=1&mode=tme' : q.link;
+          await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
+          const days = q.report_date ? Math.floor((Date.parse(day) - Date.parse(q.report_date)) / 86400000) : null;
+          const lines = ['Captured ' + ist(new Date()) + ' by TAAI from ' + q.link];
+          if (q.reason === 'still_up') lines.push('Still up' + (days != null && days >= 0 ? ' ' + days + ' day' + (days === 1 ? '' : 's') + ' after the takedown notice of ' + q.report_date : '') + '. Telegram page check: ' + chk.note);
+          await page.evaluate((lines) => {
+            const b = document.createElement('div');
+            b.style.cssText = 'font:12px/1.4 -apple-system,Segoe UI,Arial,sans-serif;background:#111;color:#fff;padding:8px 10px;margin:0 0 8px;border-radius:6px;word-break:break-all;position:relative;z-index:99999';
+            b.textContent = lines.join('\n'); b.style.whiteSpace = 'pre-wrap';
+            document.body.insertBefore(b, document.body.firstChild);
+          }, lines);
+          await page.waitForTimeout(400);
+          const buf = type === 'message' ? await page.locator('body').screenshot() : await page.screenshot({ fullPage: true });
+          const slug = q.link.replace(/^https:\/\/t\.me\//, '').replace(/[^\w+-]+/g, '-').slice(0, 80);
+          path = `Requested captures/${day}_${slug}${q.reason === 'still_up' ? '_still-up' : ''}.png`;
+          const what = (q.reason === 'still_up' ? 'Still up' + (days != null && days >= 0 ? ' ' + days + ' days after the notice' : '') + ': ' : 'Capture: ') +
+            (type === 'message' ? 'Telegram post' : type === 'invite' ? 'Telegram invite page' : 'Telegram channel/account page') + ' (' + chk.note + ')';
+          const stored = await store(path, buf, 'image/png', { channel_title: chk.title || '', channel_link: q.link, post_link: q.link }, what, {
+            network: 'Requested captures', links: q.link, target: chk.title || q.link.replace(/^https:\/\/t\.me\//, ''),
+            report: q.report_n ? { n: q.report_n, iso: q.report_date || null } : undefined,
+          });
+          if (stored || have.has(path)) { result = 'captured'; shots++; }
+        } catch (e) { console.warn('screenshot failed', q.link, e.message.split('\n')[0]); }
+      } else console.warn('could not check', q.link, chk.note);
+    }
+    if (result === 'failed' && !path) continue; // try again next time
+    if (!DRY) await s.from('piracy_capture_queue').update({ done_at: new Date().toISOString(), result, evidence_path: path }).eq('id', q.id);
+    console.log(q.link, '->', result);
+  }
 } finally {
   await browser.close();
 }
 if (!DRY && (shots || records)) await saveFingerprintsToDrive(manifest.files);
-console.log(`done: ${shots} screenshots, ${records} records stored (of ${todo.length} saved posts)`);
+console.log(`done: ${shots} screenshots, ${records} records stored (${todo.length} saved posts, ${queue.length} requested links)`);

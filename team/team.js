@@ -375,7 +375,9 @@
     web: { loaded: false, loading: false, error: null, data: null, busy: false, msg: null, msgType: 'ok', comp: 'all', kind: 'all', open: {}, details: {}, limit: 60 },
     // Piracy takedown log + notice generator (2026-11-12).
     piracy: { loaded: false, loading: false, error: null, msg: null, rows: [], signature: null, sub: 'log', filter: 'all', q: '', checking: false, saving: false, sigSaving: false, draft: null, candidates: [], candidatesReady: false, runs: [], terms: null, termsSaving: false, foundFilter: 'new',
-      ev: { loaded: false, loading: false, error: null, files: [], reports: [], reportsReady: false, unfiled: [], view: 'report', q: '', fetchedAt: 0, open: {} },
+      ev: { loaded: false, loading: false, error: null, files: [], reports: [], reportsReady: false, unfiled: [], view: 'report', q: '', fetchedAt: 0, open: {},
+        checksByKey: {}, checksReady: true, queue: [], queueReady: true, captures: [], capturesReady: false, driveReady: false,
+        f: { from: '', to: '', live: 'all', kind: 'all', missing: false }, busy: null, progress: '', msg: null, err: null, verify: null, upload: { open: false } },
       rec: { loaded: false, loading: false, error: null, data: null, view: 'cases', q: '', fetchedAt: 0, open: {} },
       audit: { loaded: false, loading: false, error: null, ready: true, rows: [], verify: null, more: false, q: '' },
       net: { loaded: false, loading: false, error: null, ready: true, graph: null, sel: null, show: 'linked', layout: null } },
@@ -7959,7 +7961,9 @@
     log_added: 'Added links to the takedown log', log_changed: 'Changed a takedown log entry', log_deleted: 'Deleted a takedown log entry',
     links_checked: 'Checked links on Telegram', find_reviewed: 'Reviewed a scanner find', notice_auto_logged: 'Notice auto-logged from Gmail',
     evidence_list_loaded: 'Loaded the evidence list', records_loaded: 'Loaded the records', evidence_opened: 'Opened an evidence file',
-    evidence_downloaded: 'Downloaded an evidence file', case_pack_exported: 'Exported a case pack'
+    evidence_downloaded: 'Downloaded an evidence file', case_pack_exported: 'Exported a case pack',
+    evidence_links_checked: 'Checked reported links (Evidence)', evidence_capture_requested: 'Asked for a screenshot', evidence_capture_cancelled: 'Cancelled a screenshot request',
+    evidence_verified: 'Verified evidence fingerprints', evidence_uploaded: 'Added an evidence file', cloud_link_reviewed: 'Reviewed a cloud link'
   };
   // Network (2026-12-12): who forwards from, links to or looks like whom
   // (team-piracy-graph.js, lib/piracy-graph.js). Drawn with a small force
@@ -8195,6 +8199,10 @@
     if (r.action === 'evidence_opened' || r.action === 'evidence_downloaded') return d.via === 'drive' ? 'sent to Google Drive (large file)' : '';
     if (r.action === 'evidence_list_loaded') return (d.files || 0) + ' files';
     if (r.action === 'records_loaded') return (d.cases || 0) + ' cases';
+    if (r.action === 'evidence_links_checked') return (d.links || 0) + ' links: ' + (d.up || 0) + ' up, ' + (d.removed || 0) + ' removed' + (d.queued ? ', ' + d.queued + ' queued for a screenshot' : '');
+    if (r.action === 'evidence_capture_requested') return (d.links ? d.links.length : 0) + ' links';
+    if (r.action === 'evidence_verified') return (d.ok || 0) + ' of ' + (d.files || 0) + ' match' + (d.problems && d.problems.length ? ' · ' + d.problems.join('; ') : '');
+    if (r.action === 'evidence_uploaded') return (d.bytes ? Math.round(d.bytes / 1024).toLocaleString('en-IN') + ' KB · ' : '') + 'SHA-256 ' + String(d.sha256 || '').slice(0, 16) + '…' + (d.report ? ' · report #' + d.report.n : '');
     return '';
   }
   function renderPiracyActivity() {
@@ -8245,6 +8253,9 @@
     api('/team-piracy-evidence').then(function (data) {
       ev.files = data.files || []; ev.error = data.ready === false ? null : (data.error || null);
       ev.reports = data.reports || []; ev.reportsReady = !!data.reportsReady; ev.unfiled = data.unfiled || [];
+      ev.checksByKey = {}; Object.keys(data.checks || {}).forEach(function (k) { ev.checksByKey[pirKey(k)] = data.checks[k]; });
+      ev.checksReady = data.checksReady !== false; ev.queue = data.queue || []; ev.queueReady = data.queueReady !== false;
+      ev.captures = data.captures || []; ev.capturesReady = !!data.capturesReady; ev.driveReady = !!data.driveReady;
       ev.loaded = true; ev.loading = false; ev.fetchedAt = Date.now();
       render();
     }).catch(function (err) { ev.loading = false; ev.loaded = true; ev.error = err.message; render(); });
@@ -8305,7 +8316,7 @@
       (inDrive
         ? '<a class="ev-thumb ev-doc ev-drive" href="' + escapeHtml(f.drive_link) + '" target="_blank" rel="noopener"><span class="ev-drive-play" aria-hidden="true">▶</span><span>' + (/^video\//.test(f.type || '') ? 'Video' : f.type === 'application/pdf' ? 'PDF' : 'File') + ' in Google Drive</span></a>'
         : f.url
-        ? (isImg ? '<a class="ev-thumb" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener"><img loading="lazy" src="' + escapeHtml(f.url) + '" alt="' + escapeHtml((f.target || evName(f.path)) + ', ' + (f.what || 'screenshot')) + '"></a>'
+        ? (isImg ? '<a class="ev-thumb" data-evlb="' + escapeHtml(f.path) + '" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener"><img loading="lazy" src="' + escapeHtml(f.url) + '" alt="' + escapeHtml((f.target || evName(f.path)) + ', ' + (f.what || 'screenshot')) + '"></a>'
                  : /^video\//.test(f.type || '')
                    ? '<video class="ev-thumb ev-video" controls preload="metadata" playsinline src="' + escapeHtml(f.url) + '"></video>'
                    : '<a class="ev-thumb ev-doc" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener">' + (f.type === 'application/pdf' ? 'PDF' : 'FILE') + '</a>')
@@ -8316,6 +8327,8 @@
         (f.what ? '<div class="ev-what">' + pirLinkify(f.what) + '</div>' : '') +
         (f.links ? '<div class="ev-links">' + pirLinkify(f.links) + '</div>' : '') +
         '<div class="ev-hash" title="SHA-256 fingerprint of the original file">SHA-256 ' + escapeHtml(f.sha256 || '') + '</div>' +
+        (f.uploaded_by ? '<div class="field-hint">Added from /team by ' + escapeHtml(f.uploaded_by) + (f.report ? ' for report #' + f.report.n : '') + '</div>' : '') +
+        (function () { var v = state.piracy.ev.verify, r = v && v.results[f.path]; return r ? '<div class="' + (r === 'ok' ? 'ev-ok' : 'ev-bad') + '">' + (r === 'ok' ? '✓ ' : '⚠ ') + escapeHtml(EV_VERIFY[r] || r) + (r === 'ok' && v.at ? ' in Drive, checked ' + escapeHtml(fmtIstDateTime(v.at)) : '') + '</div>' : ''; })() +
         (inDrive ? '<div class="field-hint">Stored in Google Drive' + (f.drive_locked ? ', marked read-only' : '') + '. Checked against this fingerprint when uploaded.</div><div class="ev-actions"><a class="btn btn-small" href="' + escapeHtml(f.drive_link) + '" target="_blank" rel="noopener">Open in Google Drive</a></div>'
           : f.url ? '<div class="ev-actions"><a class="btn btn-small" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener">Open</a><a class="btn btn-small" href="' + escapeHtml(f.download || evDownloadUrl(f)) + '">Download</a>' + driveBtn + '</div>' : '') +
       '</div>' +
@@ -8331,42 +8344,197 @@
     var ql = q.toLowerCase();
     return ev.files.filter(function (f) { return [f.path, f.network, f.target, f.links, f.what, f.captured_on, f.sha256].join(' ').toLowerCase().indexOf(ql) !== -1; });
   }
+  // ── Evidence tools (2026-12-13): "Still up?" checks, the capture queue,
+  // uploads from the browser, fingerprint checks against Drive, the scanner's
+  // saved posts, filters and a full-size viewer.
+  var EV_LIVE = {
+    up: ['Still up', '#dc2626'], moved: ['Still up, renamed', '#dc2626'], removed: ['Removed', '#16a34a'],
+    unchecked: ['Private, can\'t check', '#78716c'], error: ['Check failed', '#d97706'], none: ['Not checked yet', '#a1a1aa']
+  };
+  var EV_KINDS = { whole: [/whole|channel|group/i, 'Whole channel or group'], messages: [/message/i, 'Messages'], account: [/suspend|account/i, 'Accounts'], review: [/review/i, 'Review'] };
+  var EV_VERIFY = { ok: 'Matches its fingerprint', changed: 'DOES NOT MATCH its fingerprint', trashed: 'In the Drive bin', missing: 'Missing from Drive', no_checksum: 'Drive gave no fingerprint', not_in_drive: 'Not in Drive, not checked', unknown: 'Not in the list', error: 'Could not check' };
+  function evLogIndex() {
+    var p = state.piracy, ev = p.ev;
+    if (ev._logFor !== p.rows) { ev._log = {}; (p.rows || []).forEach(function (r) { if (r.checked_at && r.status !== 'reported') ev._log[pirKey(r.link)] = r; }); ev._logFor = p.rows; }
+    return ev._log;
+  }
+  // Latest known state of one link: from Evidence checks, or the Log's daily check.
+  function evLinkState(link) {
+    var ev = state.piracy.ev, k = pirKey(link);
+    var c = ev.checksByKey[k], row = evLogIndex()[k], best = null;
+    if (c) best = { status: c.status, note: c.note, at: c.at, history: c.history || [] };
+    if (row && (!best || row.checked_at > best.at)) best = { status: row.status, note: row.check_note, at: row.checked_at, history: best ? best.history : [], fromLog: true };
+    if (!best && pirType(k) === 'private') best = { status: 'unchecked', note: 'Private channel, can\'t be checked from outside', history: [] };
+    return best;
+  }
+  function evReportLive(r) {
+    var o = { up: 0, removed: 0, priv: 0, none: 0, total: (r.all || []).length };
+    (r.all || []).forEach(function (l) {
+      var st = evLinkState(l), s = st ? st.status : 'none';
+      if (s === 'up' || s === 'moved') o.up++; else if (s === 'removed') o.removed++; else if (s === 'unchecked') o.priv++; else o.none++;
+    });
+    o.state = o.up ? 'up' : o.none ? 'none' : o.removed ? 'removed' : 'private';
+    return o;
+  }
+  function evLiveChip(s) { var x = EV_LIVE[s] || EV_LIVE.none; return '<span class="ev-live" style="--c:' + x[1] + '">' + escapeHtml(x[0]) + '</span>'; }
+  function evIstDay(iso) { return iso ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(iso)) : ''; }
+  function evInRange(day) {
+    var f = state.piracy.ev.f;
+    if (!f.from && !f.to) return true;
+    if (!day) return false;
+    return (!f.from || day >= f.from) && (!f.to || day <= f.to);
+  }
+  function evOpenQueue() { return state.piracy.ev.queue.filter(function (q) { return !q.done_at; }); }
+  function evQueueFor(link) { var k = pirKey(link); return state.piracy.ev.queue.filter(function (q) { return pirKey(q.link) === k; }); }
+  function evPublicLinks(r) { return (r.all || []).filter(function (l) { return pirType(l) !== 'private'; }); }
+  function evHistoryText(st) {
+    var h = (st && st.history) || [];
+    if (h.length < 2) return '';
+    var ups = h.filter(function (x) { return x.status === 'up' || x.status === 'moved'; });
+    if (ups.length === h.length) return 'still up on all ' + h.length + ' checks since ' + pirFmtDate(evIstDay(h[h.length - 1].at));
+    return ups.length + ' of the last ' + h.length + ' checks found it up';
+  }
+  function evNetKey(link) {
+    var k = pirKey(link), m;
+    if ((m = k.match(/^https:\/\/t\.me\/c\/(\d+)/))) return 'tg:' + m[1];
+    if ((m = k.match(/^https:\/\/t\.me\/\+([\w-]+)/))) return 'invite:' + m[1];
+    if ((m = k.match(/^https:\/\/t\.me\/([A-Za-z0-9_]+)/))) return 'u:' + m[1].toLowerCase();
+    return null;
+  }
+
   function renderPiracyEvidence() {
-    var ev = state.piracy.ev;
+    var ev = state.piracy.ev, f = ev.f;
     if (!ev.loaded) return '<div class="field-hint">Loading evidence…</div>';
     if (ev.error) return '<div class="msg msg-error">' + escapeHtml(ev.error) + '</div>';
-    if (!ev.files.length) return '<div class="field-hint">No evidence stored yet.</div>';
-    var files = evFiltered();
-    var groups = {}, order = [];
-    files.forEach(function (f) { var g = evNetwork(f); if (!groups[g]) { groups[g] = []; order.push(g); } groups[g].push(f); });
-    order.sort(function (a, b) { return (a === 'Combined files') - (b === 'Combined files') || groups[b].length - groups[a].length; });
-    var nets = {}; ev.files.forEach(function (f) { if (f.path.indexOf('/') !== -1) nets[evNetwork(f)] = 1; });
-    var dates = ev.files.map(function (f) { return f.captured_on; }).filter(Boolean).sort();
-    var openAll = !!(ev.q || '').trim();
-    return (
+    if (!ev.files.length && !ev.reports.length) return '<div class="field-hint">No evidence stored yet.</div>';
+    var nets = {}; ev.files.forEach(function (x) { if (x.path.indexOf('/') !== -1) nets[evNetwork(x)] = 1; });
+    var dates = ev.files.map(function (x) { return x.captured_on; }).filter(Boolean).sort();
+    var live = ev.reports.map(evReportLive);
+    var stillUp = live.filter(function (o) { return o.up; }).length;
+    var missing = ev.reports.filter(function (r) { return !r.files.length; }).length;
+    var waiting = evOpenQueue().length;
+    var v = ev.verify;
+    var busy = !!ev.busy;
+    var view = ev.view === 'scanner' && !ev.capturesReady ? 'report' : ev.view;
+    var html =
       '<div class="chal-stats">' +
         '<div class="chal-stat"><b>' + ev.files.length + '</b><span>files stored</span></div>' +
         '<div class="chal-stat"><b>' + Object.keys(nets).length + '</b><span>operator networks</span></div>' +
         '<div class="chal-stat"><b>' + (dates.length ? escapeHtml(pirFmtDate(dates[0])) + ' to ' + escapeHtml(pirFmtDate(dates[dates.length - 1])) : '-') + '</b><span>captured</span></div>' +
+        (ev.reportsReady ? '<div class="chal-stat"><b>' + stillUp + '</b><span>reports with a link still up</span></div>' +
+          '<div class="chal-stat"><b>' + missing + '</b><span>reports without evidence</span></div>' : '') +
+        (ev.queueReady ? '<div class="chal-stat"><b>' + waiting + '</b><span>links waiting for a screenshot</span></div>' : '') +
       '</div>' +
       '<div class="field-hint" style="margin:12px 0;">Kept for legal action. The original files are stored unchanged in private storage, never on the public site. Links here stop working after an hour. Each file\'s SHA-256 fingerprint was recorded when it was stored, so anyone can check later that it hasn\'t been edited. Download the list and keep a copy with the files.</div>' +
-      (ev.reportsReady ? '<div class="tabs ev-view-tabs">' +
-        '<button type="button" class="tab-btn' + (ev.view === 'report' ? ' active' : '') + '" data-evview="report">By report</button>' +
-        '<button type="button" class="tab-btn' + (ev.view === 'network' ? ' active' : '') + '" data-evview="network">By network</button>' +
-      '</div>' : '') +
+      (ev.msg ? '<div class="msg msg-ok">' + escapeHtml(ev.msg) + '</div>' : '') +
+      (ev.err ? '<div class="msg msg-error">' + escapeHtml(ev.err) + '</div>' : '') +
+      (!ev.checksReady || !ev.queueReady ? '<div class="msg msg-error">"Still up?" checks and "Capture now" need two new tables: run the piracy_link_checks and piracy_capture_queue SQL at the end of supabase/schema.sql in the Supabase SQL editor.</div>' : '') +
+      '<div class="ev-tools">' +
+        (ev.reportsReady ? '<button type="button" class="btn" id="ev-check-all"' + (busy || !ev.checksReady ? ' disabled' : '') + '>' + (ev.busy === 'check' ? 'Checking…' : 'Still up? Check all links') + '</button>' : '') +
+        '<button type="button" class="btn" id="ev-verify-all"' + (busy || !ev.driveReady ? ' disabled' : '') + '>' + (ev.busy === 'verify' ? 'Checking fingerprints…' : 'Verify all fingerprints') + '</button>' +
+        '<button type="button" class="btn btn-primary" id="ev-add"' + (busy || !ev.driveReady ? ' disabled' : '') + '>+ Add evidence</button>' +
+      '</div>' +
+      '<div class="field-hint" id="ev-progress">' + escapeHtml(ev.progress || '') + '</div>' +
+      (v && !v.running && v.total ? evVerifySummary() : '') +
+      (ev.upload.open ? renderEvUpload() : '') +
+      (waiting ? renderEvQueue() : '') +
+      '<div class="tabs ev-view-tabs">' +
+        (ev.reportsReady ? '<button type="button" class="tab-btn' + (view === 'report' ? ' active' : '') + '" data-evview="report">By report</button>' : '') +
+        '<button type="button" class="tab-btn' + (view === 'network' || !ev.reportsReady && view === 'report' ? ' active' : '') + '" data-evview="network">By network</button>' +
+        (ev.capturesReady ? '<button type="button" class="tab-btn' + (view === 'scanner' ? ' active' : '') + '" data-evview="scanner">Scanner posts (' + ev.captures.length + ')</button>' : '') +
+      '</div>' +
       '<div class="chal-toolbar">' +
         '<input type="search" id="ev-search" placeholder="Search channel, account, link, date or description" value="' + escapeHtml(ev.q || '') + '">' +
         (ev.q ? '<button type="button" class="btn" id="ev-clear">Show all</button>' : '') +
         '<button type="button" class="btn" id="ev-csv">⬇ Fingerprint list (CSV)</button>' +
       '</div>' +
-      (ev.reportsReady && ev.view === 'report' ? renderEvReports() : files.length ? order.map(function (g) {
-        var open = openAll || ev.open[g];
-        return '<details class="ev-group" data-evgroup="' + escapeHtml(g) + '"' + (open ? ' open' : '') + '>' +
-          '<summary><span>' + escapeHtml(g) + '</span><span class="field-hint">' + groups[g].length + ' file' + (groups[g].length === 1 ? '' : 's') + '</span></summary>' +
-          '<div class="ev-grid">' + groups[g].sort(function (a, b) { return String(a.captured_on).localeCompare(String(b.captured_on)) || a.path.localeCompare(b.path); }).map(evCardHtml).join('') + '</div>' +
-        '</details>';
-      }).join('') : '<div class="field-hint" style="margin-top:12px;">Nothing matches.</div>')
-    );
+      '<div class="ev-filters">' +
+        '<label>From <input type="date" id="ev-from" value="' + escapeHtml(f.from) + '"></label>' +
+        '<label>To <input type="date" id="ev-to" value="' + escapeHtml(f.to) + '"></label>' +
+        (view === 'report' && ev.reportsReady ?
+          '<label>Live status <select id="ev-live">' + [['all', 'All'], ['up', 'A link still up'], ['removed', 'All checked links removed'], ['none', 'Not checked yet']].map(function (o) { return '<option value="' + o[0] + '"' + (f.live === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>' +
+          '<label>Request <select id="ev-kind"><option value="all">All</option>' + Object.keys(EV_KINDS).map(function (k) { return '<option value="' + k + '"' + (f.kind === k ? ' selected' : '') + '>' + EV_KINDS[k][1] + '</option>'; }).join('') + '</select></label>' +
+          '<label class="ev-check"><input type="checkbox" id="ev-missing"' + (f.missing ? ' checked' : '') + '> Only reports without evidence</label>' : '') +
+        (f.from || f.to || f.live !== 'all' || f.kind !== 'all' || f.missing ? '<button type="button" class="btn btn-small" id="ev-f-clear">Clear filters</button>' : '') +
+      '</div>';
+    if (view === 'scanner') return html + renderEvScanner();
+    if (view === 'report' && ev.reportsReady) return html + renderEvReports();
+    var files = evFiltered().filter(function (x) { return evInRange(x.captured_on); });
+    var groups = {}, order = [];
+    files.forEach(function (x) { var g = evNetwork(x); if (!groups[g]) { groups[g] = []; order.push(g); } groups[g].push(x); });
+    order.sort(function (a, b) { return (a === 'Combined files') - (b === 'Combined files') || groups[b].length - groups[a].length; });
+    var openAll = !!(ev.q || '').trim() || !!(f.from || f.to);
+    return html + (files.length ? order.map(function (g) {
+      var open = openAll || ev.open[g];
+      return '<details class="ev-group" data-evgroup="' + escapeHtml(g) + '"' + (open ? ' open' : '') + '>' +
+        '<summary><span>' + escapeHtml(g) + '</span><span class="field-hint">' + groups[g].length + ' file' + (groups[g].length === 1 ? '' : 's') + '</span></summary>' +
+        '<div class="ev-grid">' + groups[g].sort(function (a, b) { return String(a.captured_on).localeCompare(String(b.captured_on)) || a.path.localeCompare(b.path); }).map(evCardHtml).join('') + '</div>' +
+      '</details>';
+    }).join('') : '<div class="field-hint" style="margin-top:12px;">Nothing matches.</div>');
+  }
+  function evVerifySummary() {
+    var v = state.piracy.ev.verify, bad = Object.keys(v.results).filter(function (p) { return v.results[p] !== 'ok'; });
+    var when = v.at ? ' (checked ' + fmtIstDateTime(v.at) + ')' : '';
+    if (!bad.length) return '<div class="msg msg-ok">All ' + v.total + ' files in Google Drive match the fingerprints recorded when they were stored' + escapeHtml(when) + '. Drive works out each fingerprint itself from the bytes it holds.</div>';
+    return '<div class="msg msg-error"><b>' + bad.length + ' of ' + v.total + ' files need a look' + escapeHtml(when) + ':</b><ul class="ev-badlist">' +
+      bad.map(function (p) { return '<li>' + escapeHtml(p) + ': ' + escapeHtml(EV_VERIFY[v.results[p]] || v.results[p]) + '</li>'; }).join('') + '</ul></div>';
+  }
+  function renderEvQueue() {
+    var open = evOpenQueue();
+    var why = { manual: 'asked for', missing: 'report had no evidence', still_up: 'still up after the notice' };
+    return '<details class="ev-group ev-queue"' + (state.piracy.ev.open.queue ? ' open' : '') + ' data-evgroup="queue"><summary><span>Waiting for a screenshot</span><span class="field-hint">' + open.length + ' link' + (open.length === 1 ? '' : 's') + '</span></summary>' +
+      '<div class="ev-rep-body"><div class="field-hint" style="margin-bottom:8px;">Taken the next time the capture script runs on the laptop: <code>node --env-file=.env scripts/capture-piracy-evidence.mjs</code>. Each screenshot carries the link and the time, and goes under its report.</div><ul class="ev-livelist">' +
+      open.map(function (q) {
+        return '<li><a href="' + escapeHtml(q.link) + '" target="_blank" rel="noopener">' + escapeHtml(q.link.replace('https://', '')) + '</a>' +
+          '<span class="field-hint"> · ' + escapeHtml(why[q.reason] || q.reason) + (q.report_n ? ' · report #' + q.report_n : '') + ' · ' + escapeHtml(fmtIstDateTime(q.requested_at)) + '</span>' +
+          (q.id ? ' <button type="button" class="linklike js-ev-unqueue" data-id="' + q.id + '">Cancel</button>' : '') + '</li>';
+      }).join('') + '</ul></div></details>';
+  }
+  function renderEvUpload() {
+    var u = state.piracy.ev.upload, reps = state.piracy.ev.reports;
+    return '<div class="ev-upload">' +
+      '<div class="pir-name">Add evidence</div>' +
+      '<div class="field-hint">Screenshots, screen recordings or PDFs, up to 500 MB each. This computer works out each file\'s SHA-256 fingerprint before sending; Google Drive works out its own from what arrives, and if they differ nothing is kept. Files go into "TAAI Piracy Evidence/Uploaded" in Drive, marked read-only, and the upload goes in the Activity log.</div>' +
+      '<label>Files<input type="file" id="ev-up-file" multiple accept="image/*,video/*,application/pdf,.txt,.json,.mkv,.mov"></label>' +
+      '<label>What it shows (required)<textarea id="ev-up-what" rows="2" placeholder="e.g. TAAI ML lecture 7 posted in the channel, with the sale message">' + escapeHtml(u.what || '') + '</textarea></label>' +
+      '<label>Telegram link(s)<input id="ev-up-links" value="' + escapeHtml(u.links || '') + '" placeholder="https://t.me/channel/123"></label>' +
+      '<label>Channel or account name<input id="ev-up-target" value="' + escapeHtml(u.target || '') + '"></label>' +
+      '<div class="ev-up-row"><label>Captured on<input type="date" id="ev-up-date" value="' + escapeHtml(u.date || pirToday()) + '"></label>' +
+      '<label>For report<select id="ev-up-report"><option value="">Not for one report</option>' + reps.map(function (r) { return '<option value="' + r.n + '"' + (String(u.report || '') === String(r.n) ? ' selected' : '') + '>#' + r.n + ' · ' + escapeHtml((r.date || '') + ' · ' + (r.channel || '').slice(0, 40)) + '</option>'; }).join('') + '</select></label></div>' +
+      '<div class="ev-actions"><button type="button" class="btn btn-primary" id="ev-up-go">Upload</button><button type="button" class="btn" id="ev-up-cancel">Cancel</button></div>' +
+      '<div class="field-hint" id="ev-up-progress"></div>' +
+    '</div>';
+  }
+  function renderEvScanner() {
+    var ev = state.piracy.ev, q = (ev.q || '').trim().toLowerCase(), byPath = evByPath();
+    var list = ev.captures.filter(function (c) {
+      if (!evInRange(evIstDay(c.captured_at))) return false;
+      return !q || [c.post_link, c.channel_link, c.channel_title, c.text, c.file_name, c.sender_username, c.sender_id, c.fwd_from, c.record_sha256].join(' ').toLowerCase().indexOf(q) !== -1;
+    });
+    var intro = '<div class="field-hint" style="margin:12px 0 0;">Posts with TAAI content the scanner read through a Telegram account, saved the first time it saw them and never overwritten: text, file name and exact size, views, who posted, where it was forwarded from, and a SHA-256 of the record. Public ones are screenshotted by the capture script.</div>';
+    if (!list.length) return intro + '<div class="field-hint" style="margin-top:12px;">' + (ev.captures.length ? 'Nothing matches.' : 'No posts saved yet. They come with the next scanner run.') + '</div>';
+    var groups = {}, order = [];
+    list.forEach(function (c) { var k = pirKey(c.channel_link || c.post_link); if (!groups[k]) { groups[k] = []; order.push(k); } groups[k].push(c); });
+    order.sort(function (a, b) { return groups[b].length - groups[a].length; });
+    return intro + order.map(function (k) {
+      var g = groups[k], first = g[0], key = 'sc:' + k;
+      var shots = g.filter(function (c) { return byPath[c.screenshot_path]; }).length;
+      return '<details class="ev-group ev-report" data-evgroup="' + escapeHtml(key) + '"' + (q || ev.open[key] ? ' open' : '') + '>' +
+        '<summary><span>' + escapeHtml(first.channel_title || k.replace('https://', '')) + '<span class="ev-rep-req">' + escapeHtml(k.replace('https://', '')) + '</span></span><span class="field-hint">' + g.length + ' post' + (g.length === 1 ? '' : 's') + (shots ? ', ' + shots + ' screenshotted' : '') + '</span></summary>' +
+        '<div class="ev-rep-body"><ul class="ev-scan">' + g.map(function (c) {
+          var shot = byPath[c.screenshot_path];
+          return '<li>' +
+            (shot && shot.url ? '<button type="button" class="ev-scan-thumb" data-evlb="' + escapeHtml(shot.path) + '" title="View the screenshot"><img loading="lazy" src="' + escapeHtml(shot.url) + '" alt="Screenshot of ' + escapeHtml(c.post_link) + '"></button>' : '') +
+            '<div class="ev-scan-body"><a href="' + escapeHtml(c.post_link) + '" target="_blank" rel="noopener">' + escapeHtml(c.post_link.replace('https://', '')) + '</a>' +
+            (c.posted_at ? '<span class="field-hint"> · posted ' + escapeHtml(fmtIstDateTime(c.posted_at)) + '</span>' : '') +
+            (c.file_name ? '<div>' + escapeHtml(c.file_name) + (c.file_size ? ' <span class="field-hint">(' + Number(c.file_size).toLocaleString('en-IN') + ' bytes' + (c.duration_s ? ', ' + Math.round(c.duration_s / 60) + ' min' : '') + ')</span>' : '') + '</div>' : '') +
+            '<div class="field-hint">' + [c.views != null ? Number(c.views).toLocaleString('en-IN') + ' views' : '', c.sender_username || c.sender_id ? 'posted by ' + (c.sender_username ? '@' + c.sender_username : 'Telegram ID ' + c.sender_id) : '', c.fwd_from ? 'forwarded from ' + c.fwd_from : ''].filter(Boolean).map(escapeHtml).join(' · ') + '</div>' +
+            (c.text ? '<div class="ev-scan-text">' + pirLinkify(c.text) + '</div>' : '') +
+            '<div class="ev-hash">Saved ' + escapeHtml(fmtIstDateTime(c.captured_at)) + ' · record SHA-256 ' + escapeHtml(c.record_sha256 || '-') + '</div>' +
+            '<div class="field-hint">' + (shot ? 'Screenshot in Evidence: ' + escapeHtml(shot.path) : c.screenshot_path === 'gone' ? 'Deleted before the screenshot; the saved record is kept' : c.screenshot_path === 'private' ? 'Private post: record only (Telegram\'s public page can\'t show it)' : 'Not screenshotted yet: run the capture script') + '</div>' +
+            '</div></li>';
+        }).join('') + '</ul></div></details>';
+    }).join('');
   }
   // ── By report: one group per row of the takedown log (reports.csv), with
   // the screenshots the server matched to it (team-piracy-evidence.js).
@@ -8412,43 +8580,235 @@
     return lines.join('\n') + '\n';
   }
   function renderEvReports() {
-    var ev = state.piracy.ev, q = (ev.q || '').trim(), byPath = evByPath();
-    var list = ev.reports.filter(function (r) { return evReportMatches(r, q); });
+    var ev = state.piracy.ev, f = ev.f, q = (ev.q || '').trim(), byPath = evByPath();
+    var list = ev.reports.filter(function (r) {
+      if (!evReportMatches(r, q)) return false;
+      if ((f.from || f.to) && !evInRange(evIso(r))) return false;
+      if (f.missing && r.files.length) return false;
+      if (f.kind !== 'all' && !EV_KINDS[f.kind][0].test(r.request || '')) return false;
+      if (f.live !== 'all') { var lv = evReportLive(r); if (f.live === 'up' ? !lv.up : f.live === 'none' ? !lv.none : lv.state !== 'removed') return false; }
+      return true;
+    });
     var withFiles = ev.reports.filter(function (r) { return r.files.length; }).length;
-    var html = '<div class="field-hint" style="margin:12px 0 0;">' + ev.reports.length + ' reports from the takedown log, ' + withFiles + ' with screenshots. A screenshot is filed under a report when it shows one of the report\'s message links, or (for a channel, invite or account page) when it was captured the same day.</div>';
+    var filtered = list.length !== ev.reports.length;
+    var html = '<div class="field-hint" style="margin:12px 0 0;">' + ev.reports.length + ' reports from the takedown log, ' + withFiles + ' with screenshots' + (filtered ? '; ' + list.length + ' shown' : '') + '. A screenshot is filed under a report when it shows one of the report\'s message links, when it was added or captured for that report here, or (for a channel, invite or account page) when it was captured the same day.</div>';
     if (!list.length) return html + '<div class="field-hint" style="margin-top:12px;">Nothing matches.</div>';
+    var openAll = !!q || filtered;
     html += list.map(function (r) {
       var key = 'r' + r.n;
-      var open = !!q || ev.open[key];
+      var open = openAll || ev.open[key];
+      var lv = evReportLive(r);
       var meta = [['Request', r.request], ['Status', r.status], ['Channel link / ID', r.channel_link], ['Infringing links', r.links], ['Associated accounts', r.accounts], ['Network / operator', r.network], ['Notes', r.notes], ['Evidence remarks', r.evidence]]
         .filter(function (m) { return m[1]; })
         .map(function (m) { return '<dt>' + escapeHtml(m[0]) + '</dt><dd>' + pirLinkify(m[1]) + '</dd>'; }).join('');
       var cards = r.files.map(function (pth) {
-        var f = byPath[pth]; if (!f) return '';
-        var later = evIso(r) && f.captured_on && f.captured_on > evIso(r);
-        var earlier = evIso(r) && f.captured_on && f.captured_on < evIso(r);
-        return '<div class="ev-card-wrap">' + (later ? '<div class="ev-when">Captured later, ' + escapeHtml(pirFmtDate(f.captured_on)) + '</div>' : earlier ? '<div class="ev-when">From an earlier report, ' + escapeHtml(pirFmtDate(f.captured_on)) + '</div>' : '') + evCardHtml(f) + '</div>';
+        var x = byPath[pth]; if (!x) return '';
+        var later = evIso(r) && x.captured_on && x.captured_on > evIso(r);
+        var earlier = evIso(r) && x.captured_on && x.captured_on < evIso(r);
+        return '<div class="ev-card-wrap">' + (later ? '<div class="ev-when">Captured later, ' + escapeHtml(pirFmtDate(x.captured_on)) + '</div>' : earlier ? '<div class="ev-when">From an earlier report, ' + escapeHtml(pirFmtDate(x.captured_on)) + '</div>' : '') + evCardHtml(x) + '</div>';
       }).join('');
+      var liveTxt = [lv.up ? lv.up + ' still up' : '', lv.removed ? lv.removed + ' removed' : '', lv.none ? lv.none + ' not checked' : '', lv.priv ? lv.priv + ' private' : ''].filter(Boolean).join(' · ');
+      var pub = evPublicLinks(r);
       return '<details class="ev-group ev-report" data-evgroup="' + key + '"' + (open ? ' open' : '') + '>' +
         '<summary><span><span class="ev-rep-n">#' + r.n + '</span> ' + escapeHtml(r.date || 'Undated') + ' · ' + escapeHtml(r.channel || '(no name)') +
-          '<span class="ev-rep-req">' + escapeHtml(r.request || '') + '</span></span>' +
-          '<span class="field-hint">' + (r.files.length ? r.files.length + ' screenshot' + (r.files.length === 1 ? '' : 's') : 'No screenshots') + '</span></summary>' +
+          '<span class="ev-rep-req">' + escapeHtml(r.request || '') + (liveTxt ? ' · <span class="ev-rep-live ev-rep-' + lv.state + '">' + escapeHtml(liveTxt) + '</span>' : '') + '</span></span>' +
+          '<span class="field-hint">' + (r.files.length ? r.files.length + ' screenshot' + (r.files.length === 1 ? '' : 's') : '<span class="ev-none">No evidence</span>') + '</span></summary>' +
         '<div class="ev-rep-body">' +
           '<dl class="ev-rep-meta">' + meta + '</dl>' +
-          '<div class="ev-actions" style="margin:0 0 12px;"><button type="button" class="btn btn-small js-ev-rep-dl" data-n="' + r.n + '">⬇ Report summary (text)</button></div>' +
-          (cards ? '<div class="ev-grid ev-grid-flush">' + cards + '</div>' : '<div class="field-hint">No screenshot in storage matches this report.</div>') +
+          (r.all && r.all.length ? '<div class="ev-sub">Links now</div><ul class="ev-livelist">' + r.all.map(function (l) {
+            var st = evLinkState(l), qs = evQueueFor(l), qOpen = qs.filter(function (x) { return !x.done_at; })[0], qDone = qs.filter(function (x) { return x.done_at; })[0];
+            var hist = st && !st.fromLog ? evHistoryText(st) : '';
+            return '<li>' + evLiveChip(st ? st.status : 'none') + ' <a href="' + escapeHtml(l) + '" target="_blank" rel="noopener">' + escapeHtml(l.replace('https://', '')) + '</a>' +
+              (st && st.at ? '<span class="field-hint"> · ' + escapeHtml(st.note || '') + ', checked ' + escapeHtml(fmtIstDateTime(st.at)) + (st.fromLog ? ' (daily check)' : '') + (hist ? ' · ' + escapeHtml(hist) : '') + '</span>' : '') +
+              (qOpen ? '<span class="ev-waiting"> · waiting for a screenshot</span>' : qDone ? '<span class="field-hint"> · ' + (qDone.result === 'captured' ? 'screenshot taken ' : qDone.result === 'gone' ? 'gone when the screenshot was tried ' : qDone.result + ' ') + escapeHtml(fmtIstDateTime(qDone.done_at)) + '</span>' : '') +
+              '</li>';
+          }).join('') + '</ul>' : '') +
+          '<div class="ev-actions ev-rep-actions">' +
+            (pub.length ? '<button type="button" class="btn btn-small js-ev-check" data-n="' + r.n + '"' + (ev.busy || !ev.checksReady ? ' disabled' : '') + '>Still up? Check now</button>' +
+              '<button type="button" class="btn btn-small js-ev-capture" data-n="' + r.n + '"' + (ev.busy || !ev.queueReady ? ' disabled' : '') + '>📸 Capture now</button>' : '') +
+            '<button type="button" class="btn btn-small js-ev-add" data-n="' + r.n + '"' + (ev.busy || !ev.driveReady ? ' disabled' : '') + '>+ Add evidence</button>' +
+            '<button type="button" class="btn btn-small js-ev-rep-dl" data-n="' + r.n + '">⬇ Report summary (text)</button>' +
+            (r.all && r.all.length ? '<button type="button" class="btn btn-small js-ev-to-log" data-n="' + r.n + '">Open in Log</button>' : '') +
+            (r.all && r.all.some(evNetKey) ? '<button type="button" class="btn btn-small js-ev-to-net" data-n="' + r.n + '">Open in Network</button>' : '') +
+          '</div>' +
+          (cards ? '<div class="ev-grid ev-grid-flush">' + cards + '</div>' : '<div class="field-hint">No screenshot in storage matches this report.' + (pub.length ? ' "Capture now" queues its public links for the capture script; private ones need a screenshot by hand ("Add evidence").' : '') + '</div>') +
         '</div>' +
       '</details>';
     }).join('');
-    if (ev.unfiled.length && !q) {
+    if (ev.unfiled.length && !q && !filtered) {
       html += '<details class="ev-group" data-evgroup="unfiled"' + (ev.open.unfiled ? ' open' : '') + '><summary><span>Not matched to any report</span><span class="field-hint">' + ev.unfiled.length + '</span></summary>' +
         '<div class="ev-grid">' + ev.unfiled.map(function (pth) { return byPath[pth] ? evCardHtml(byPath[pth]) : ''; }).join('') + '</div></details>';
     }
     return html;
   }
+  function evProgress(t) { state.piracy.ev.progress = t; var el = document.getElementById('ev-progress'); if (el) el.textContent = t; }
+  function evReport(n) { return state.piracy.ev.reports.filter(function (x) { return String(x.n) === String(n); })[0]; }
+  function evMergeCheck(r, at) {
+    var ev = state.piracy.ev, k = pirKey(r.link), old = ev.checksByKey[k];
+    if (r.status === 'error' && /out of time/.test(r.note || '')) return;
+    ev.checksByKey[k] = { status: r.status, note: r.note, at: at, history: [{ status: r.status, at: at }].concat(old ? old.history || [] : []).slice(0, 8) };
+  }
+  // jobs: [{ links, n, iso }], one per report. Links already checked in this run are skipped.
+  function evRunChecks(jobs) {
+    var ev = state.piracy.ev, seen = {}, batches = [];
+    jobs.forEach(function (j) {
+      var todo = j.links.filter(function (l) { var k = pirKey(l); if (seen[k]) return false; seen[k] = 1; return true; });
+      for (var i = 0; i < todo.length; i += 16) batches.push({ links: todo.slice(i, i + 16), n: j.n, iso: j.iso });
+    });
+    var total = Object.keys(seen).length, done = 0, up = 0, removed = 0, queued = 0, failed = 0;
+    if (!total) { ev.msg = 'No public links to check (private channels can\'t be checked from outside).'; render(); return Promise.resolve(); }
+    ev.busy = 'check'; ev.msg = null; ev.err = null; render();
+    evProgress('Checking ' + total + ' link' + (total === 1 ? '' : 's') + ' on Telegram…');
+    var chain = Promise.resolve();
+    batches.forEach(function (b) {
+      chain = chain.then(function () {
+        return api('/team-piracy-evidence', { method: 'POST', body: JSON.stringify({ action: 'check', links: b.links, report_n: b.n, report_date: b.iso }) }).then(function (res) {
+          (res.results || []).forEach(function (r) {
+            evMergeCheck(r, res.at);
+            if (r.status === 'up' || r.status === 'moved') up++; else if (r.status === 'removed') removed++; else if (r.status === 'error') failed++;
+          });
+          (res.queued || []).forEach(function (q) { ev.queue.unshift(q); queued++; });
+          done += b.links.length;
+          evProgress('Checked ' + done + ' of ' + total + '…');
+        });
+      });
+    });
+    return chain.then(function () {
+      ev.busy = null; evProgress('');
+      ev.msg = 'Checked ' + total + ' link' + (total === 1 ? '' : 's') + ': ' + up + ' still up, ' + removed + ' removed' + (failed ? ', ' + failed + ' could not be checked' : '') + '.' +
+        (queued ? ' ' + queued + ' still-up link' + (queued === 1 ? ' was' : 's were') + ' queued for a dated screenshot (taken when the capture script runs).' : '');
+      render();
+    }).catch(function (err) { ev.busy = null; evProgress(''); ev.err = err.message; render(); });
+  }
+  function evQueueCapture(r) {
+    var ev = state.piracy.ev, links = evPublicLinks(r);
+    ev.busy = 'queue'; ev.msg = null; ev.err = null; render();
+    return api('/team-piracy-evidence', { method: 'POST', body: JSON.stringify({ action: 'queue', links: links, report_n: r.n, report_date: r.iso, reason: r.files.length ? 'manual' : 'missing' }) }).then(function (res) {
+      (res.added || []).forEach(function (q) { ev.queue.unshift(q); });
+      ev.busy = null;
+      ev.msg = (res.added || []).length ? (res.added.length + ' link' + (res.added.length === 1 ? '' : 's') + ' of report #' + r.n + ' queued for a screenshot. They\'re taken the next time the capture script runs.') : 'Those links are already waiting for a screenshot.';
+      render();
+    }).catch(function (err) { ev.busy = null; ev.err = err.message; render(); });
+  }
+  function evVerifyAll() {
+    var ev = state.piracy.ev, paths = ev.files.filter(function (x) { return x.drive_id; }).map(function (x) { return x.path; });
+    ev.busy = 'verify'; ev.msg = null; ev.err = null;
+    ev.verify = { running: true, total: paths.length, results: {}, at: null };
+    render();
+    var chain = Promise.resolve(), done = 0;
+    for (var i = 0; i < paths.length; i += 40) (function (batch) {
+      chain = chain.then(function () {
+        return api('/team-piracy-evidence', { method: 'POST', body: JSON.stringify({ action: 'verify', paths: batch }) }).then(function (res) {
+          if (res.error) throw new Error(res.error);
+          (res.results || []).forEach(function (r) { ev.verify.results[r.path] = r.result; });
+          ev.verify.at = res.at; done += batch.length;
+          evProgress('Checked ' + done + ' of ' + paths.length + ' files against Google Drive…');
+        });
+      });
+    })(paths.slice(i, i + 40));
+    return chain.then(function () { ev.verify.running = false; ev.busy = null; evProgress(''); render(); })
+      .catch(function (err) { ev.verify.running = false; ev.busy = null; evProgress(''); ev.err = err.message; render(); });
+  }
+  var EV_EXT_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', heic: 'image/heic', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', pdf: 'application/pdf', txt: 'text/plain', json: 'application/json' };
+  function evB64(bytes) {
+    var s = '';
+    for (var i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function evUpload() {
+    var ev = state.piracy.ev, u = ev.upload;
+    var input = document.getElementById('ev-up-file'), prog = document.getElementById('ev-up-progress'), go = document.getElementById('ev-up-go');
+    var say = function (t, bad) { if (prog) { prog.textContent = t; prog.style.color = bad ? '#dc2626' : ''; } };
+    u.what = document.getElementById('ev-up-what').value.trim();
+    u.links = document.getElementById('ev-up-links').value.trim();
+    u.target = document.getElementById('ev-up-target').value.trim();
+    u.date = document.getElementById('ev-up-date').value;
+    u.report = document.getElementById('ev-up-report').value;
+    var files = Array.prototype.slice.call(input.files || []);
+    if (!files.length) return say('Pick at least one file.', true);
+    if (!u.what) return say('Say what the file shows.', true);
+    if (!(window.crypto && crypto.subtle)) return say('This browser can\'t work out fingerprints here. Use Chrome, Safari or Firefox on https.', true);
+    var big = files.filter(function (x) { return x.size > 500 * 1024 * 1024; })[0];
+    if (big) return say(big.name + ' is over 500 MB.', true);
+    var rep = u.report ? evReport(u.report) : null;
+    go.disabled = true; ev.busy = 'upload';
+    var added = 0, i = 0;
+    function one() {
+      if (i >= files.length) return Promise.resolve();
+      var file = files[i++], label = (files.length > 1 ? '(' + i + ' of ' + files.length + ') ' : '') + file.name;
+      say(label + ': working out the fingerprint…');
+      var type = file.type || EV_EXT_TYPES[(file.name.split('.').pop() || '').toLowerCase()] || '';
+      return file.arrayBuffer().then(function (buf) {
+        return crypto.subtle.digest('SHA-256', buf).then(function (h) {
+          var sha = Array.prototype.map.call(new Uint8Array(h), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+          return api('/team-piracy-evidence-upload', { method: 'POST', body: JSON.stringify({
+            action: 'start', name: file.name, type: type, bytes: file.size, sha256: sha, what: u.what, links: u.links, target: u.target, captured_on: u.date,
+            report: rep ? { n: rep.n, iso: rep.iso, network: rep.network } : null }) }).then(function (st) {
+            var bytes = new Uint8Array(buf);
+            function send(off) {
+              var end = Math.min(off + st.chunk, bytes.length);
+              say(label + ': sending ' + Math.round(off / bytes.length * 100) + '%…');
+              return api('/team-piracy-evidence-upload', { method: 'POST', body: JSON.stringify({ action: 'chunk', token: st.token, offset: off, data: evB64(bytes.subarray(off, end)) }) }).then(function (res) {
+                if (res.done) { added++; return res.entry; }
+                return send(res.next > off ? res.next : end);
+              });
+            }
+            return send(0);
+          });
+        });
+      }).then(one);
+    }
+    one().then(function () {
+      ev.busy = null;
+      ev.upload = { open: false };
+      ev.msg = added + ' file' + (added === 1 ? '' : 's') + ' added to the evidence. Google Drive\'s fingerprint matched the one worked out on this computer' + (added === 1 ? '' : ' for each') + '.';
+      loadPiracyEvidence();
+    }).catch(function (err) {
+      ev.busy = null; go.disabled = false;
+      say((added ? added + ' added, then: ' : '') + err.message, true);
+    });
+  }
+
+  // Full-size viewer for screenshots: arrow keys, swipe, Esc. Shows the copy
+  // the thumbnail already loaded; each image shown is still recorded in the
+  // custody log as an open (ping=1), like "Open" does.
+  function evLightbox(paths, start) {
+    var byPath = evByPath();
+    var list = paths.map(function (p) { return byPath[p]; }).filter(function (x) { return x && x.url && /^image\//.test(x.type || ''); });
+    if (!list.length) return;
+    var i = Math.max(0, list.indexOf(byPath[paths[start]])), logged = {};
+    var box = document.createElement('div');
+    box.className = 'ev-lb'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', 'Evidence viewer');
+    document.body.appendChild(box);
+    var prevOverflow = document.body.style.overflow; document.body.style.overflow = 'hidden';
+    function close() { document.removeEventListener('keydown', key); box.remove(); document.body.style.overflow = prevOverflow; }
+    function move(d) { i = (i + d + list.length) % list.length; show(); }
+    function key(e) { if (e.key === 'Escape') close(); else if (e.key === 'ArrowRight') move(1); else if (e.key === 'ArrowLeft') move(-1); }
+    function show() {
+      var f = list[i];
+      box.innerHTML = '<div class="ev-lb-bar"><span class="ev-lb-n">' + (i + 1) + ' / ' + list.length + '</span><span class="ev-lb-title">' + escapeHtml(f.target ? f.target.replace(/_/g, ' ') : evName(f.path)) + '</span>' +
+        '<a class="btn btn-small" href="' + escapeHtml(evOpenUrl(f.url)) + '" target="_blank" rel="noopener">New tab</a><button type="button" class="btn btn-small ev-lb-x" aria-label="Close">✕</button></div>' +
+        '<div class="ev-lb-stage">' + (list.length > 1 ? '<button type="button" class="ev-lb-nav ev-lb-prev" aria-label="Previous">‹</button>' : '') +
+        '<img src="' + escapeHtml(f.url) + '" alt="' + escapeHtml(f.what || evName(f.path)) + '">' +
+        (list.length > 1 ? '<button type="button" class="ev-lb-nav ev-lb-next" aria-label="Next">›</button>' : '') + '</div>' +
+        '<div class="ev-lb-cap">' + (f.what ? pirLinkify(f.what) + '<br>' : '') + 'Captured ' + escapeHtml(f.captured_on ? pirFmtDate(f.captured_on) : 'date unknown') + ' · <span class="ev-hash">SHA-256 ' + escapeHtml(f.sha256 || '') + '</span></div>';
+      if (!logged[f.path]) { logged[f.path] = 1; fetch(evOpenUrl(f.url) + '&ping=1', { cache: 'no-store' }).catch(function () {}); }
+      box.querySelector('.ev-lb-x').addEventListener('click', close);
+      var pv = box.querySelector('.ev-lb-prev'), nx = box.querySelector('.ev-lb-next');
+      if (pv) pv.addEventListener('click', function () { move(-1); });
+      if (nx) nx.addEventListener('click', function () { move(1); });
+      box.querySelector('.ev-lb-x').focus();
+    }
+    var sx = null;
+    box.addEventListener('pointerdown', function (e) { sx = e.clientX; });
+    box.addEventListener('pointerup', function (e) { if (sx != null && Math.abs(e.clientX - sx) > 50 && list.length > 1) move(e.clientX < sx ? 1 : -1); sx = null; });
+    box.addEventListener('click', function (e) { if (e.target === box || e.target.classList.contains('ev-lb-stage')) close(); });
+    document.addEventListener('keydown', key);
+    show();
+  }
 
   function bindPiracyEvidence() {
-    var ev = state.piracy.ev;
+    var p = state.piracy, ev = p.ev;
     var search = document.getElementById('ev-search');
     if (search) {
       search.addEventListener('change', function () { ev.q = search.value.trim(); render(); });
@@ -8457,15 +8817,78 @@
     document.querySelectorAll('[data-evview]').forEach(function (b) {
       b.addEventListener('click', function () { ev.view = b.getAttribute('data-evview'); render(); });
     });
+    var bindVal = function (id, prop, ev2) { var el = document.getElementById(id); if (el) el.addEventListener(ev2 || 'change', function () { ev.f[prop] = el.type === 'checkbox' ? el.checked : el.value; render(); }); };
+    bindVal('ev-from', 'from'); bindVal('ev-to', 'to'); bindVal('ev-live', 'live'); bindVal('ev-kind', 'kind'); bindVal('ev-missing', 'missing');
+    var fc = document.getElementById('ev-f-clear');
+    if (fc) fc.addEventListener('click', function () { ev.f = { from: '', to: '', live: 'all', kind: 'all', missing: false }; render(); });
+    var ca = document.getElementById('ev-check-all');
+    if (ca) ca.addEventListener('click', function () {
+      evRunChecks(ev.reports.map(function (r) { return { links: evPublicLinks(r), n: r.n, iso: r.iso }; }));
+    });
+    var va = document.getElementById('ev-verify-all');
+    if (va) va.addEventListener('click', evVerifyAll);
+    var add = document.getElementById('ev-add');
+    if (add) add.addEventListener('click', function () { ev.upload = { open: true }; ev.msg = null; render(); });
+    var upGo = document.getElementById('ev-up-go');
+    if (upGo) upGo.addEventListener('click', evUpload);
+    var upX = document.getElementById('ev-up-cancel');
+    if (upX) upX.addEventListener('click', function () { ev.upload = { open: false }; render(); });
+    document.querySelectorAll('.js-ev-check').forEach(function (b) {
+      b.addEventListener('click', function () { var r = evReport(b.getAttribute('data-n')); if (r) evRunChecks([{ links: evPublicLinks(r), n: r.n, iso: r.iso }]); });
+    });
+    document.querySelectorAll('.js-ev-capture').forEach(function (b) {
+      b.addEventListener('click', function () { var r = evReport(b.getAttribute('data-n')); if (r) evQueueCapture(r); });
+    });
+    document.querySelectorAll('.js-ev-add').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var r = evReport(b.getAttribute('data-n')); if (!r) return;
+        ev.upload = { open: true, report: r.n, links: [r.channel_link, r.links].filter(Boolean).join(', '), target: r.channel || '' };
+        ev.msg = null; render(); window.scrollTo(0, 0);
+      });
+    });
+    document.querySelectorAll('.js-ev-unqueue').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var id = Number(b.getAttribute('data-id'));
+        b.disabled = true;
+        api('/team-piracy-evidence', { method: 'POST', body: JSON.stringify({ action: 'unqueue', id: id }) }).then(function () {
+          ev.queue = ev.queue.filter(function (q) { return q.id !== id; }); render();
+        }).catch(function (err) { ev.err = err.message; render(); });
+      });
+    });
+    document.querySelectorAll('.js-ev-to-log').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var r = evReport(b.getAttribute('data-n')); if (!r) return;
+        p.sub = 'log'; p.filter = 'all'; p.q = evRoot(r.all[0]).replace('https://', ''); p.msg = null; render(); window.scrollTo(0, 0);
+      });
+    });
+    document.querySelectorAll('.js-ev-to-net').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var r = evReport(b.getAttribute('data-n')); if (!r) return;
+        var keys = r.all.map(evNetKey).filter(Boolean), g = p.net.graph, key = keys[0];
+        if (g) { var have = {}; g.nodes.forEach(function (x) { have[x.key] = 1; }); key = keys.filter(function (k) { return have[k]; })[0]; }
+        if (g && !key) { ev.msg = 'None of report #' + r.n + '\'s channels are in the network graph yet (the scanner adds channels it reads).'; render(); return; }
+        p.net.sel = key; p.net.show = 'all'; p.net.layout = null; p.sub = 'network'; render(); window.scrollTo(0, 0);
+      });
+    });
     document.querySelectorAll('.js-ev-rep-dl').forEach(function (b) {
       b.addEventListener('click', function () {
-        var r = ev.reports.filter(function (x) { return String(x.n) === b.getAttribute('data-n'); })[0];
+        var r = evReport(b.getAttribute('data-n'));
         if (!r) return;
         var a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([evReportText(r)], { type: 'text/plain' }));
         a.download = 'taai-takedown-report-' + r.n + (r.iso ? '-' + r.iso : '') + '.txt';
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+      });
+    });
+    // Full-size viewer: a plain click on a screenshot (Ctrl/Cmd-click still opens a tab).
+    document.querySelectorAll('[data-evlb]').forEach(function (el) {
+      el.addEventListener('click', function (e) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+        e.preventDefault();
+        var all = Array.prototype.map.call(document.querySelectorAll('[data-evlb]'), function (x) { return x.getAttribute('data-evlb'); });
+        var seen = {}, uniq = all.filter(function (x) { if (seen[x]) return false; seen[x] = 1; return true; });
+        evLightbox(uniq, uniq.indexOf(el.getAttribute('data-evlb')));
       });
     });
     var clear = document.getElementById('ev-clear');
@@ -8485,7 +8908,6 @@
       setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
     });
   }
-
   function pirRefreshPreview() {
     var out = document.getElementById('pir-out');
     if (out) { out.innerHTML = renderPiracyPreview(); bindPiracyPreview(); }
@@ -8545,6 +8967,9 @@
     if (!p.ev.loading && (!p.ev.loaded || (p.sub === 'evidence' && Date.now() - p.ev.fetchedAt > 50 * 60 * 1000))) loadPiracyEvidence();
     document.querySelectorAll('.js-pir-ev').forEach(function (b) {
       b.addEventListener('click', function () { p.sub = 'evidence'; p.ev.q = b.getAttribute('data-link'); p.msg = null; render(); window.scrollTo(0, 0); });
+    });
+    document.querySelectorAll('.js-ev-open-scanner').forEach(function (b) {
+      b.addEventListener('click', function () { p.sub = 'evidence'; p.ev.view = 'scanner'; p.ev.q = b.getAttribute('data-link'); p.msg = null; render(); window.scrollTo(0, 0); });
     });
     var cf = document.getElementById('pir-cloud-filter');
     if (cf) cf.addEventListener('change', function () { p.cloudFilter = cf.value; render(); });
@@ -8655,7 +9080,8 @@
     var list = (p.captures || []).filter(function (c) { return pirKey(c.channel_link) === k; });
     if (!list.length) return '';
     var shot = list.filter(function (c) { return c.screenshot_path && /\.png$/.test(c.screenshot_path); }).length;
-    return '<details class="pir-saved"><summary>🗂 ' + list.length + ' post' + (list.length === 1 ? '' : 's') + ' saved as evidence' + (shot ? ' (' + shot + ' screenshotted, in Evidence)' : '') + '</summary><ul>' +
+    return '<details class="pir-saved"><summary>🗂 ' + list.length + ' post' + (list.length === 1 ? '' : 's') + ' saved as evidence' + (shot ? ' (' + shot + ' screenshotted, in Evidence)' : '') + '</summary>' +
+      '<button type="button" class="linklike js-ev-open-scanner" data-link="' + escapeHtml(k) + '">Open in Evidence ›</button><ul>' +
       list.map(function (c) {
         return '<li><a href="' + escapeHtml(c.post_link) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(c.post_link.replace('https://t.me/', '')) + '</a>' +
           (c.posted_at ? ' · posted ' + escapeHtml(fmtIstDateTime(c.posted_at)) : '') +

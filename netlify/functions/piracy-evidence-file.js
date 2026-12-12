@@ -28,6 +28,9 @@ export async function handler(event) {
       await piracyAudit(getSupabase(), who || 'unknown (old link)', dl ? 'evidence_downloaded' : 'evidence_opened', info.name || id,
         { drive_id: id, bytes: Number(info.size) || null, via: Number(info.size) > EVIDENCE_PREVIEW_MAX || info.trashed ? 'drive' : 'team' });
     }
+    // ping=1 (2026-12-13): the /team viewer shows the copy it already has and
+    // only asks for the open to be recorded.
+    if (q.ping === '1') return { statusCode: 204, headers: { 'Cache-Control': 'no-store' }, body: '' };
     if (info.trashed || Number(info.size) > EVIDENCE_PREVIEW_MAX) return { statusCode: 302, headers: { Location: drive }, body: '' };
     const { buf, type } = await downloadFile(id);
     const name = String(q.name || info.name || 'evidence').replace(/[^\w.() -]/g, '_');

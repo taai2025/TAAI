@@ -1864,3 +1864,36 @@ CREATE TABLE IF NOT EXISTS piracy_cloud_links (
 );
 ALTER TABLE piracy_cloud_links ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_cloud_links TO service_role;
+
+-- /team > Piracy > Evidence (2026-12-13): every "Still up?" check of a reported
+-- link, kept as history (a post still up days after the notice is evidence
+-- in itself). Statuses as checkTgLink(): up | removed | moved | unchecked | error.
+CREATE TABLE IF NOT EXISTS piracy_link_checks (
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  link        TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  note        TEXT,
+  checked_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  checked_by  TEXT
+);
+CREATE INDEX IF NOT EXISTS piracy_link_checks_link ON piracy_link_checks (link, checked_at DESC);
+ALTER TABLE piracy_link_checks ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_link_checks TO service_role;
+
+-- Links waiting for a screenshot ("Capture now" in Evidence, and links a check
+-- found still up). scripts/capture-piracy-evidence.mjs takes them on its next run.
+CREATE TABLE IF NOT EXISTS piracy_capture_queue (
+  id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  link           TEXT NOT NULL,
+  report_n       INTEGER,
+  report_date    TEXT,
+  reason         TEXT NOT NULL DEFAULT 'manual',   -- manual | missing | still_up
+  requested_by   TEXT,
+  requested_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  done_at        TIMESTAMPTZ,
+  result         TEXT,                             -- captured | gone | private | failed
+  evidence_path  TEXT
+);
+CREATE INDEX IF NOT EXISTS piracy_capture_queue_open ON piracy_capture_queue (done_at, requested_at);
+ALTER TABLE piracy_capture_queue ENABLE ROW LEVEL SECURITY;
+GRANT SELECT, INSERT, UPDATE, DELETE ON piracy_capture_queue TO service_role;

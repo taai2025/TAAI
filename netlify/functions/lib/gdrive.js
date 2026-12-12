@@ -75,20 +75,46 @@ export async function ensureFolderPath(parts) {
   return parent;
 }
 
-// Resumable upload of a Buffer. Returns { id, webViewLink, sha256Checksum, size }.
-export async function uploadFile(buf, { name, parentId, type, description }) {
+// Opens a resumable upload and returns its session URL (the URL itself is the
+// permission to send the bytes; it lasts about a week).
+export async function startUpload({ name, parentId, type, description, bytes }) {
   const start = await fetch(UPLOAD + '?uploadType=resumable&fields=id,webViewLink,sha256Checksum,size', {
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + await accessToken(),
       'Content-Type': 'application/json; charset=UTF-8',
       'X-Upload-Content-Type': type || 'application/octet-stream',
-      'X-Upload-Content-Length': String(buf.length),
+      'X-Upload-Content-Length': String(bytes),
     },
     body: JSON.stringify({ name, parents: [parentId], description: description || undefined }),
   });
   if (!start.ok) throw new Error('Drive upload could not start: ' + start.status + ' ' + (await start.text()).slice(0, 200));
-  const session = start.headers.get('location');
+  return start.headers.get('location');
+}
+
+// Sends one piece of a resumable upload (pieces other than the last must be a
+// multiple of 256 KB). Returns { done: file } when Drive has every byte, else
+// { next: the byte offset Drive wants next }.
+export async function putChunk(session, buf, offset, total) {
+  const r = await fetch(session, {
+    method: 'PUT', redirect: 'manual',
+    headers: { 'Content-Length': String(buf.length), 'Content-Range': 'bytes ' + offset + '-' + (offset + buf.length - 1) + '/' + total },
+    body: buf,
+  });
+  if (r.status === 200 || r.status === 201) return { done: await r.json() };
+  if (r.status === 308) { const rg = r.headers.get('range'); return { next: rg ? Number(rg.split('-')[1]) + 1 : 0 }; }
+  throw new Error('Drive upload failed: ' + r.status + ' ' + (await r.text()).slice(0, 200));
+}
+
+// Deletes a file this app created (only used for an upload whose fingerprint
+// didn't match, so a corrupted copy never sits in the evidence folder).
+export async function deleteFile(id) {
+  await api('DELETE', API + '/files/' + encodeURIComponent(id));
+}
+
+// Resumable upload of a Buffer. Returns { id, webViewLink, sha256Checksum, size }.
+export async function uploadFile(buf, { name, parentId, type, description }) {
+  const session = await startUpload({ name, parentId, type, description, bytes: buf.length });
   const done = r => r.status === 200 || r.status === 201;
   const nextOffset = (r, fallback) => { const rg = r.headers.get('range'); return rg ? Number(rg.split('-')[1]) + 1 : fallback; };
   let offset = 0, fails = 0;

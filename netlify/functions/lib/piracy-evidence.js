@@ -14,6 +14,24 @@ export const EVIDENCE_BUCKET = 'piracy-evidence';
 // index /team reads. A manifest entry with stored:'drive' has drive_id and
 // drive_link; supabase_copy:true means the old bucket copy still exists too.
 export const EVIDENCE_DRIVE_ROOT = 'TAAI Piracy Evidence';
+// manifest.json in the bucket: the index of every evidence file.
+export async function readManifest(supabase) {
+  const { data, error } = await supabase.storage.from(EVIDENCE_BUCKET).download('manifest.json');
+  if (error || !data) return null;
+  return JSON.parse(await data.text());
+}
+export async function saveManifest(supabase, manifest) {
+  manifest.updated_at = new Date().toISOString();
+  manifest.files.sort((a, b) => a.path.localeCompare(b.path));
+  const { error } = await supabase.storage.from(EVIDENCE_BUCKET).upload('manifest.json', JSON.stringify(manifest, null, 1), { contentType: 'application/json', upsert: true });
+  if (error) throw new Error('manifest not saved: ' + error.message);
+}
+
+// Every link of a takedown report (reports.csv row), as full https://t.me/... links.
+export function reportLinks(rep) {
+  return [...new Set([...linkKeys(rep.channel_link), ...linkKeys(rep.links), ...linkKeys(rep.accounts, { accounts: true })])];
+}
+
 export const EVIDENCE_PREVIEW_MAX = 5 * 1024 * 1024; // Netlify answers are capped at ~6 MB
 
 // Short-lived signed links for /team previews of Drive files (an <img> can't
@@ -126,7 +144,10 @@ export function fileReports(csvText, files) {
     };
     const keys = new Set([...linkKeys(rep.channel_link), ...linkKeys(rep.links), ...linkKeys(rep.accounts, { accounts: true })]);
     const roots = new Set([...keys].map(rootOf));
-    rep.files = fileKeys.filter(({ f, keys: fk }) => fk.some(k =>
+    rep.all = [...keys];
+    // ...or a file added FOR this report from /team (uploaded, or captured on
+    // request), which carries the report's number and date.
+    rep.files = fileKeys.filter(({ f, keys: fk }) => (f.report && f.report.n === rep.n && (f.report.iso || null) === (rep.iso || null)) || fk.some(k =>
       (!isRoot(k) && keys.has(k)) ||
       (isRoot(k) && roots.has(k) && rep.iso && f.captured_on === rep.iso)
     )).map(({ f }) => f.path);
